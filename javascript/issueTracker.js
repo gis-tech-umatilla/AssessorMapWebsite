@@ -147,6 +147,25 @@ async function convertFileIfTiff(file) {
     return new File([blob], newFileName, { type: 'image/png' });
 }
 
+function setSvgMultilineText(textEl, textValue) {
+    const x = textEl.getAttribute('x');
+    const baseY = parseFloat(textEl.getAttribute('y')) || 0;
+    const fontSize = parseFloat(textEl.getAttribute('font-size')) || 18;
+    const lineHeight = fontSize * 1.2;
+
+    const lines = String(textValue || '').split('\n');
+    textEl.textContent = '';
+
+    lines.forEach((line, idx) => {
+        if (!line) return; // Blank lines still advance idx, preserving exact spacing
+        const tspan = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+        tspan.setAttribute('x', x);
+        tspan.setAttribute('y', (baseY + idx * lineHeight).toFixed(2));
+        tspan.textContent = line;
+        textEl.appendChild(tspan);
+    });
+}
+
 // Leaflet-powered image modal with cursor-focused pan/zoom & transparent backdrop blur
 function openImageModal(imgSrc) {
     let modal = document.getElementById('custom-image-modal');
@@ -424,7 +443,9 @@ function zoomToIssue(err) {
     }
     else if (err.tool_type === 'text') {
         const textStr = (err.description || 'Type text...').trim();
-        const charCount = Math.max(textStr.length, 5);
+        const lines = textStr.split('\n');
+        const maxLineLen = Math.max(...lines.map(l => l.length), 5);
+        const lineCount = Math.max(lines.length, 1);
 
         const sizeKey = (err.issue_size || 'medium').toLowerCase();
         const fallbackSizes = { small: 13, medium: 18, large: 25 };
@@ -432,8 +453,8 @@ function zoomToIssue(err) {
             ? ISSUE_SIZES[sizeKey]
             : fallbackSizes[sizeKey] || 18;
 
-        const approxWidthPx = charCount * (baseSize * 0.65);
-        const approxHeightPx = baseSize * 1.5;
+        const approxWidthPx = maxLineLen * (baseSize * 0.65);
+        const approxHeightPx = baseSize * (1.5 + (lineCount - 1) * 1.32);
 
         const widthPct = (approxWidthPx / canvasWidth) * 100;
         const heightPct = (approxHeightPx / canvasHeight) * 100;
@@ -448,8 +469,8 @@ function zoomToIssue(err) {
 
         minXPct = originX - 1;
         maxXPct = originX + boundingWidthPct + 1;
-        minYPct = originY - (boundingHeightPct / 2) - 1;
-        maxYPct = originY + (boundingHeightPct / 2) + 1;
+        minYPct = originY - (baseSize / canvasHeight) * 100 - 1;
+        maxYPct = originY + boundingHeightPct + 1;
     }
     else {
         const paddingPct = 2;
@@ -583,11 +604,15 @@ function getIssueAnchorScreenCoords(err) {
         minLocalY = Math.min(py1 - pointradius, py2);
         maxLocalY = Math.max(py1, py2);
     } else if (err.tool_type === 'text') {
-        // Rotated Text Bounding Box Calculation
+        // Rotated Multi-line Text Bounding Box Calculation
         const textStr = (err.description || 'Type text...').trim();
-        const charCount = Math.max(textStr.length, 5);
-        const approxTextWidthPx = charCount * (pointradius * 0.65) + pointradius + 12;
-        const approxTextHeightPx = pointradius * 1.5;
+        const lines = textStr.split('\n');
+        const maxLineLen = Math.max(...lines.map(l => l.length), 5);
+        const lineCount = Math.max(lines.length, 1);
+
+        const approxTextWidthPx = maxLineLen * (pointradius * 0.65) + pointradius + 12;
+        const topOffsetPx = pointradius * 0.75;
+        const bottomOffsetPx = pointradius * (0.75 + (lineCount - 1) * 1.32);
 
         const startX = (parseFloat(err.x_percent) / 100) * canvasWidth;
         const startY = (parseFloat(err.y_percent) / 100) * canvasHeight;
@@ -602,10 +627,10 @@ function getIssueAnchorScreenCoords(err) {
 
         // 4 corners relative to text origin
         const corners = [
-            { x: 0, y: -approxTextHeightPx / 2 },
-            { x: approxTextWidthPx, y: -approxTextHeightPx / 2 },
-            { x: approxTextWidthPx, y: approxTextHeightPx / 2 },
-            { x: 0, y: approxTextHeightPx / 2 }
+            { x: 0, y: -topOffsetPx },
+            { x: approxTextWidthPx, y: -topOffsetPx },
+            { x: approxTextWidthPx, y: bottomOffsetPx },
+            { x: 0, y: bottomOffsetPx }
         ];
 
         const rotatedX = corners.map(c => startX + (c.x * cos - c.y * sin));
@@ -960,9 +985,7 @@ function triggerIssuePopover(clickEvent, err) {
         </div>
 
         <div class="w-full space-y-1">
-            <div class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">
-                ${err.description ? err.description : '<span class="italic text-slate-400 font-normal">No description</span>'}
-            </div>
+            <div class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${err.description ? err.description : '<span class="italic text-slate-400 font-normal">No description</span>'}</div>
 
             ${attachmentsHTML}
             ${commentsHTML}
@@ -1966,7 +1989,7 @@ function renderUI() {
                 if (textAngle !== 0) {
                     annotationText.setAttribute('transform', `rotate(${textAngle}, ${pixelX}, ${pixelY})`);
                 }
-                annotationText.textContent = labelText;
+                setSvgMultilineText(annotationText, labelText);
 
                 textGroup.appendChild(circle);
                 textGroup.appendChild(numText);
@@ -2651,13 +2674,13 @@ const inlineInput = item.querySelector(`#input-${err.id}`);
                     
                     const svgTextEl = document.getElementById(`svg-text-element-${err.id}`);
                     if (svgTextEl) {
-                        svgTextEl.textContent = inlineInput.value || 'Type text...';
+                        setSvgMultilineText(svgTextEl, inlineInput.value || 'Type text...');
                     }
                 });
                 inlineInput.addEventListener('keydown', (e) => {
                     e.stopPropagation();
-                    if (e.key === 'Enter') {
-                        e.preventDefault(); // <-- Added
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
                         inlineInput.blur();
                     }
                 });
@@ -2669,8 +2692,8 @@ const inlineInput = item.querySelector(`#input-${err.id}`);
             if (isNewCard && userCanEdit && inlineInput && inlineInput.tagName === 'TEXTAREA') {
                 inlineInput.addEventListener('keydown', (e) => {
                     e.stopPropagation();
-                    if (e.key === 'Enter') {
-                        e.preventDefault(); // <-- Added
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
                         inlineInput.blur();
                     }
                 });

@@ -166,6 +166,77 @@ function setSvgMultilineText(textEl, textValue) {
     });
 }
 
+// Compact custom hover tooltip for creation/reply dates
+(function initDateTooltip() {
+    if (window._dateTooltipBound) return;
+    window._dateTooltipBound = true;
+
+    const HOVER_DELAY_MS = 600; // Adjust between 500 and 1000 as needed
+    let hoverTimer = null;
+    let activeTarget = null;
+
+    const tip = document.createElement('div');
+    tip.id = 'custom-date-tooltip';
+    tip.className = 'fixed z-[10001] px-1.5 py-0.5 text-[10px] font-medium text-white bg-slate-800/95 rounded shadow-md pointer-events-none hidden whitespace-nowrap';
+    document.body.appendChild(tip);
+
+    const hideTooltip = () => {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+        activeTarget = null;
+        tip.classList.add('hidden');
+    };
+
+    document.addEventListener('mouseover', (e) => {
+        const target = e.target.closest('[data-date-tooltip]');
+        if (!target || target === activeTarget) return;
+
+        const text = target.getAttribute('data-date-tooltip');
+        if (!text) return;
+
+        clearTimeout(hoverTimer);
+        activeTarget = target;
+
+        hoverTimer = setTimeout(() => {
+            if (!document.body.contains(target)) return;
+
+            tip.textContent = text;
+            tip.classList.remove('hidden');
+
+            const rect = target.getBoundingClientRect();
+            const tipRect = tip.getBoundingClientRect();
+            const top = rect.top - tipRect.height - 4 < 8 ? rect.bottom + 4 : rect.top - tipRect.height - 4;
+            const left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, rect.left));
+
+            tip.style.top = `${top}px`;
+            tip.style.left = `${left}px`;
+        }, HOVER_DELAY_MS);
+    });
+
+    document.addEventListener('mouseout', (e) => {
+        const fromTarget = e.target.closest('[data-date-tooltip]');
+        if (fromTarget && (!e.relatedTarget || !fromTarget.contains(e.relatedTarget))) {
+            hideTooltip();
+        }
+    });
+
+    // Cancel pending tooltip and hide active one when scrolling the sidebar or page
+    document.addEventListener('scroll', hideTooltip, true);
+})();
+
+function formatCreatedTooltip(isoString, prefix = 'Created') {
+    if (!isoString) return '';
+    const date = new Date(isoString);
+    if (isNaN(date.getTime())) return '';
+    return `${prefix} ` + date.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit'
+    });
+}
+
 // Leaflet-powered image modal with cursor-focused pan/zoom & transparent backdrop blur
 function openImageModal(imgSrc) {
     let modal = document.getElementById('custom-image-modal');
@@ -872,6 +943,9 @@ function triggerIssuePopover(clickEvent, err) {
     const uploaderNorm = normUser(getMapUploader(err));
     const isFixedByNonUploader = isFixed && Boolean(fixerNorm) && Boolean(uploaderNorm) && (fixerNorm !== uploaderNorm);
 
+    const createdTooltip = formatCreatedTooltip(err.created_at);
+    const createdTitleAttr = createdTooltip ? `data-date-tooltip="${createdTooltip}"` : '';
+
     let displayCreator = '';
     if (isFixedByNonUploader) {
         const formattedFixer = formatDisplayName(err.fixed_by);
@@ -880,7 +954,7 @@ function triggerIssuePopover(clickEvent, err) {
 
         displayCreator = `
             <div class="inline-flex flex-col justify-start self-start -mt-0.5 leading-tight min-w-0">
-                <span class="text-xs italic whitespace-nowrap">
+                <span ${createdTitleAttr} class="text-xs italic whitespace-nowrap">
                     <span class="text-slate-400 font-normal">by</span> 
                     <span class="font-bold saturate-75 opacity-90 ${textHexOrClass}">${formattedFirstName}</span>
                 </span>
@@ -892,7 +966,7 @@ function triggerIssuePopover(clickEvent, err) {
         `;
     } else {
         displayCreator = creatorPrefix ? `
-            <span class="text-xs italic">
+            <span ${createdTitleAttr} class="text-xs italic">
                 <span class="text-slate-400 font-normal">by</span> 
                 <span class="font-bold saturate-75 opacity-90 ${textHexOrClass}">${formattedFirstName}</span>
             </span>
@@ -942,10 +1016,13 @@ function triggerIssuePopover(clickEvent, err) {
             const name = typeof formatDisplayName === 'function' ? formatDisplayName(c.created_by) : (c.created_by ? c.created_by.split('@')[0] : '');
             const colors = typeof getUserColorStyle === 'function' ? getUserColorStyle(c.created_by) : { bg: 'bg-indigo-600', text: 'text-indigo-600' };
             const textClass = colors.bg ? colors.bg.replace(/^bg-/, 'text-') : 'text-indigo-600';
+            const replyTooltip = formatCreatedTooltip(c.created_at, 'Replied');
+            const replyTitleAttr = replyTooltip ? `data-date-tooltip="${replyTooltip}"` : '';
+
             commentCards += `
                 <div class="saved-comment-card ${commentCardClass} p-1 rounded">
                     <div class="mb-0.5">
-                        <span class="text-xs italic">
+                        <span ${replyTitleAttr} class="text-xs italic">
                             <span class="font-bold saturate-75 opacity-90 ${textClass}">${name}</span>
                             <span class="text-slate-400 font-normal">replied</span>
                         </span>
@@ -1449,11 +1526,13 @@ function renderCommentsSync(err, item, forceShowInput = false) {
         const name = typeof formatDisplayName === 'function' ? formatDisplayName(c.created_by) : (c.created_by ? c.created_by.split('@')[0] : '');
         const colors = typeof getUserColorStyle === 'function' ? getUserColorStyle(c.created_by) : { bg: 'bg-indigo-600', text: 'text-indigo-600' };
         const textClass = colors.bg ? colors.bg.replace(/^bg-/, 'text-') : 'text-indigo-600';
+        const replyTooltip = formatCreatedTooltip(c.created_at, 'Replied');
+        const replyTitleAttr = replyTooltip ? `data-date-tooltip="${replyTooltip}"` : '';
 
         listHtml += `
             <div class="saved-comment-card ${commentCardClass} p-1 rounded">
                 <div class="mb-0.5">
-                    <span class="text-xs italic">
+                    <span ${replyTitleAttr} class="text-xs italic">
                         <span class="font-bold saturate-75 opacity-90 ${textClass}">${name}</span>
                         <span class="text-slate-400 font-normal">replied</span>
                     </span>
@@ -1481,10 +1560,13 @@ function renderCommentsSync(err, item, forceShowInput = false) {
     const showUserInput = Boolean(userCommentId) || forceShowInput;
 
     if (showUserInput) {
+        const userReplyTooltip = formatCreatedTooltip(userComment?.created_at, 'Replied');
+        const userReplyTitleAttr = userReplyTooltip ? `data-date-tooltip="${userReplyTooltip}"` : '';
+
         listHtml += `
             <div id="user-comment-zone-${err.id}" class="saved-comment-card ${inputCardClass} p-1 rounded">
                 <div class="mb-0.5">
-                    <span class="text-xs italic">
+                    <span ${userReplyTitleAttr} class="text-xs italic">
                         <span class="font-bold saturate-75 opacity-90 ${currentTextClass}">${currentFirst}</span>
                         <span class="text-slate-400 font-normal">replied</span>
                     </span>
@@ -1552,13 +1634,18 @@ function renderCommentsSync(err, item, forceShowInput = false) {
                 .from('map_error_comments')
                 .upsert([payload], { onConflict: 'error_id,created_by' })
                 .select();
-
             if (upsertRes && upsertRes.length > 0) {
                 const updatedIndex = window.activeComments[err.id].findIndex(c => {
                     const authorNorm = typeof normUser === 'function' ? normUser(c.created_by) : (c.created_by || '').toLowerCase().trim().split('@')[0];
                     return authorNorm === currentNorm;
                 });
-                if (updatedIndex >= 0) window.activeComments[err.id][updatedIndex].id = upsertRes[0].id;
+                if (updatedIndex >= 0) {
+                    window.activeComments[err.id][updatedIndex].id = upsertRes[0].id;
+                    window.activeComments[err.id][updatedIndex].created_at = upsertRes[0].created_at;
+                    const labelSpan = item.querySelector(`#user-comment-zone-${err.id} span.italic`);
+                    const tipText = formatCreatedTooltip(upsertRes[0].created_at, 'Replied');
+                    if (labelSpan && tipText) labelSpan.setAttribute('data-date-tooltip', tipText);
+                }
             }
         };
 
@@ -2077,8 +2164,10 @@ function renderUI() {
         // Shows 'fixed by' only if fixed by someone who isn't the group creator
         const isFixedByNonUploader = isFixed && Boolean(fixerNorm) && Boolean(uploaderNorm) && (fixerNorm !== uploaderNorm);
 
-        let displayCreator = '';
+        const createdTooltip = formatCreatedTooltip(err.created_at);
+        const createdTitleAttr = createdTooltip ? `data-date-tooltip="${createdTooltip}"` : '';
 
+        let displayCreator = '';
         if (isFixedByNonUploader) {
             const formattedFixer = formatDisplayName(err.fixed_by);
             const fixerColors = getUserColorStyle(err.fixed_by);
@@ -2086,7 +2175,7 @@ function renderUI() {
 
             displayCreator = `
                 <div class="inline-flex flex-col justify-start self-start -mt-0.5 leading-tight min-w-0">
-                    <span class="text-xs italic whitespace-nowrap">
+                    <span ${createdTitleAttr} class="text-xs italic whitespace-nowrap">
                         <span class="text-slate-400 font-normal">by</span> 
                         <span class="font-bold saturate-75 opacity-90 ${textHexOrClass}">${formattedFirstName}</span>
                     </span>
@@ -2098,7 +2187,7 @@ function renderUI() {
             `;
         } else {
             displayCreator = creatorPrefix ? `
-                <span class="text-xs italic">
+                <span ${createdTitleAttr} class="text-xs italic">
                     <span class="text-slate-400 font-normal">by</span> 
                     <span class="font-bold saturate-75 opacity-90 ${textHexOrClass}">${formattedFirstName}</span>
                 </span>

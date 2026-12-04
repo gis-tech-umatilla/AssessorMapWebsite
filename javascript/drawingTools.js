@@ -368,7 +368,7 @@ window.handleMapClick = async function(e, mapCoords) {
                 map_id: currentMapId,
                 x_percent: firstPointClicked.x,
                 y_percent: firstPointClicked.y,
-                description: 'Enter Text Here...',
+                description: 'Sample Text',
                 tool_type: 'text',
                 geometry_data: geometryString,
                 angle: roundedAngle, // Explicitly save to Supabase 'angle' column

@@ -633,7 +633,7 @@ function zoomToIssue(err) {
         maxYPct = Math.max(parsedCoords.y1, parsedCoords.y2);
     }
     else if (err.tool_type === 'text') {
-        const textStr = (err.description || 'Type text...').trim();
+        const textStr = (extractLinksFromText(err.description).cleanText || 'Type text...').trim();
         const lines = textStr.split('\n');
         const maxLineLen = Math.max(...lines.map(l => l.length), 5);
         const lineCount = Math.max(lines.length, 1);
@@ -796,7 +796,7 @@ function getIssueAnchorScreenCoords(err) {
         maxLocalY = Math.max(py1, py2);
     } else if (err.tool_type === 'text') {
         // Rotated Multi-line Text Bounding Box Calculation
-        const textStr = (err.description || 'Type text...').trim();
+        const textStr = (extractLinksFromText(err.description).cleanText || 'Type text...').trim();
         const lines = textStr.split('\n');
         const maxLineLen = Math.max(...lines.map(l => l.length), 5);
         const lineCount = Math.max(lines.length, 1);
@@ -1138,6 +1138,8 @@ function triggerIssuePopover(clickEvent, err) {
             const textClass = colors.bg ? colors.bg.replace(/^bg-/, 'text-') : 'text-indigo-600';
             const replyTooltip = formatCreatedTooltip(c.created_at, 'Replied');
             const replyTitleAttr = replyTooltip ? `data-date-tooltip="${replyTooltip}"` : '';
+            const parsedComment = extractLinksFromText(c.comment_text);
+            const commentChips = renderLinkChips(parsedComment.links, false);
 
             commentCards += `
                 <div class="saved-comment-card ${commentCardClass} p-1 rounded">
@@ -1147,7 +1149,8 @@ function triggerIssuePopover(clickEvent, err) {
                             <span class="text-slate-400 font-normal">replied</span>
                         </span>
                     </div>
-                    <div class="text-xs text-slate-800 font-medium whitespace-pre-wrap leading-tight break-words px-0.5 select-text cursor-text">${formatTextWithLinks(c.comment_text)}</div>
+                    ${parsedComment.cleanText ? `<div class="text-xs text-slate-800 font-medium whitespace-pre-wrap leading-tight break-words px-0.5 select-text cursor-text">${escapeHtml(parsedComment.cleanText)}</div>` : ''}
+                    ${commentChips ? `<div class="flex flex-wrap gap-1 px-0.5 pt-0.5">${commentChips}</div>` : ''}
                 </div>
             `;
         });
@@ -1170,6 +1173,8 @@ function triggerIssuePopover(clickEvent, err) {
 
     // Construct Card Inner Structure
     floatingPopover.className = `fixed z-[9999] p-3 border rounded-lg shadow-2xl text-sm flex flex-col w-72 transition duration-150 ${cardColorClass}`;
+    const parsedPopoverDesc = extractLinksFromText(err.description);
+    const popoverDescChips = renderLinkChips(parsedPopoverDesc.links, false);
     floatingPopover.innerHTML = `
         <div class="flex justify-between items-start mb-1.5">
             <div class="flex items-center space-x-1.5 flex-1 status-badge-zone">
@@ -1181,8 +1186,9 @@ function triggerIssuePopover(clickEvent, err) {
             <button id="popover-close-btn" type="button" title="Close preview" class="text-xs text-slate-400 hover:text-slate-700 font-bold transition cursor-pointer p-0.5 rounded hover:bg-slate-200/50">✕</button>
         </div>
 
-        <div class="w-full space-y-1">
-            <div class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${err.description ? formatTextWithLinks(err.description) : '<span class="italic text-slate-400 font-normal">No description</span>'}</div>
+    <div class="w-full space-y-1">
+            ${parsedPopoverDesc.cleanText || !popoverDescChips ? `<div class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${parsedPopoverDesc.cleanText ? escapeHtml(parsedPopoverDesc.cleanText) : '<span class="italic text-slate-400 font-normal">No description</span>'}</div>` : ''}
+            ${popoverDescChips ? `<div class="flex flex-wrap gap-1 px-1 pt-0.5">${popoverDescChips}</div>` : ''}
 
             ${attachmentsHTML}
             ${commentsHTML}
@@ -1719,6 +1725,11 @@ function renderCommentsSync(err, item, forceShowInput = false) {
         commentLinks.classList.toggle('flex', Boolean(chips));
 
         commentLinks.querySelectorAll('.remove-link-chip-btn').forEach(btn => {
+            btn.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+            });
+
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 e.preventDefault();
@@ -1811,10 +1822,30 @@ function renderCommentsSync(err, item, forceShowInput = false) {
             commentInput.style.height = commentInput.scrollHeight + 'px';
         });
 
-        commentInput.addEventListener('paste', () => {
-            setTimeout(() => {
-                pullLinksFromReply();
-            }, 0);
+        commentInput.addEventListener('paste', (e) => {
+            const clipboardData = e.clipboardData || window.clipboardData;
+            if (!clipboardData) return;
+
+            const pastedText = clipboardData.getData('text/plain');
+            const extracted = extractLinksFromText(pastedText);
+
+            if (extracted.links.length > 0) {
+                e.preventDefault();
+                replyLinks = Array.from(new Set([...replyLinks, ...extracted.links]));
+                renderReplyChips();
+
+                if (extracted.cleanText) {
+                    const start = commentInput.selectionStart;
+                    const end = commentInput.selectionEnd;
+                    const before = commentInput.value.slice(0, start);
+                    const after = commentInput.value.slice(end);
+                    commentInput.value = before + extracted.cleanText + after;
+                    const newPos = start + extracted.cleanText.length;
+                    commentInput.setSelectionRange(newPos, newPos);
+                    commentInput.style.height = 'auto';
+                    commentInput.style.height = commentInput.scrollHeight + 'px';
+                }
+            }
         });
 
         commentInput.addEventListener('keydown', (e) => {
@@ -2184,7 +2215,7 @@ function renderUI() {
             } else if (err.tool_type === 'text') {
                 const pixelX = (err.x_percent / 100) * canvasWidth;
                 const pixelY = (err.y_percent / 100) * canvasHeight;
-                const labelText = err.description || 'Type text...';
+                const labelText = extractLinksFromText(err.description).cleanText || 'Type text...';
 
                 let textAngle = 0;
                 let geomAngle = null;
@@ -2918,12 +2949,30 @@ if (attachBtn && fileInput) {
                                 console.error('[Paste Image Upload Error]', uploadError.message);
                             }
                         } else {
-                            // Let the paste finish, then pop any URL out into a chip and save
-                            setTimeout(() => {
-                                pullLinksFromTextarea();
+                            const pastedText = clipboardData.getData('text/plain');
+                            const extracted = extractLinksFromText(pastedText);
+
+                            if (extracted.links.length > 0) {
+                                e.preventDefault();
+                                item._descLinks = Array.from(new Set([...(item._descLinks || []), ...extracted.links]));
+                                renderDescChips();
+
+                                // Insert only the non-URL text (if any) at the cursor
+                                if (extracted.cleanText) {
+                                    const start = inlineInput.selectionStart;
+                                    const end = inlineInput.selectionEnd;
+                                    const before = inlineInput.value.slice(0, start);
+                                    const after = inlineInput.value.slice(end);
+                                    inlineInput.value = before + extracted.cleanText + after;
+                                    const newPos = start + extracted.cleanText.length;
+                                    inlineInput.setSelectionRange(newPos, newPos);
+                                    inlineInput.style.height = 'auto';
+                                    inlineInput.style.height = inlineInput.scrollHeight + 'px';
+                                }
+
                                 const combined = combineTextAndLinks(inlineInput.value, item._descLinks);
                                 saveInlineDescription(err.id, combined);
-                            }, 0);
+                            }
                         }
                     });
                 }

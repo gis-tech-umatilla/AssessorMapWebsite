@@ -236,6 +236,126 @@ function formatCreatedTooltip(isoString, prefix = 'Created') {
         minute: '2-digit'
     });
 }
+// URL Shortener helpers
+const URL_REGEX = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/gi;
+
+function escapeHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function hasUrl(text) {
+    if (!text) return false;
+    URL_REGEX.lastIndex = 0;
+    return URL_REGEX.test(text);
+}
+
+function shortenUrlDisplay(rawUrl) {
+    try {
+        const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        const parsed = new URL(href);
+        const domain = parsed.hostname.replace(/^www\./i, '');
+        const hasExtra = (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash;
+        return hasExtra ? `${domain}...` : domain;
+    } catch (e) {
+        const cleaned = rawUrl.replace(/^https?:\/\/(www\.)?/i, '');
+        const slashIdx = cleaned.indexOf('/');
+        return slashIdx !== -1 ? `${cleaned.slice(0, slashIdx)}...` : cleaned;
+    }
+}
+
+function formatTextWithLinks(text) {
+    if (!text) return '';
+    URL_REGEX.lastIndex = 0;
+
+    let result = '';
+    let lastIndex = 0;
+    let match;
+
+    while ((match = URL_REGEX.exec(text)) !== null) {
+        result += escapeHtml(text.slice(lastIndex, match.index));
+
+        let rawUrl = match[0];
+        let trailing = '';
+        const trailingMatch = rawUrl.match(/[.,!?;:)\]]+$/);
+        if (trailingMatch) {
+            trailing = trailingMatch[0];
+            rawUrl = rawUrl.slice(0, -trailing.length);
+        }
+
+        const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        const label = shortenUrlDisplay(rawUrl);
+
+        result += `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(href)}" class="text-blue-600 hover:text-blue-800 underline break-all cursor-pointer" onclick="event.stopPropagation()">${escapeHtml(label)}</a>${escapeHtml(trailing)}`;
+        lastIndex = URL_REGEX.lastIndex;
+    }
+
+    result += escapeHtml(text.slice(lastIndex));
+    return result;
+}
+
+function extractLinksFromText(fullText) {
+    if (!fullText) return { cleanText: '', links: [] };
+    URL_REGEX.lastIndex = 0;
+
+    const links = [];
+    const seen = new Set();
+
+    const stripped = String(fullText).replace(URL_REGEX, (match) => {
+        let rawUrl = match;
+        let trailing = '';
+        const trailingMatch = rawUrl.match(/[.,!?;:)\]]+$/);
+        if (trailingMatch) {
+            trailing = trailingMatch[0];
+            rawUrl = rawUrl.slice(0, -trailing.length);
+        }
+
+        const href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        if (!seen.has(href)) {
+            seen.add(href);
+            links.push(href);
+        }
+        return trailing;
+    });
+
+    // Clean up leftover spaces/blank lines where URLs were removed
+    const cleanText = stripped
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n[ \t]+/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+    return { cleanText, links };
+}
+
+function combineTextAndLinks(cleanText, links) {
+    const text = String(cleanText || '').trim();
+    const uniqueLinks = Array.from(new Set((links || []).filter(Boolean)));
+    if (!uniqueLinks.length) return text;
+    return text ? `${text}\n${uniqueLinks.join('\n')}` : uniqueLinks.join('\n');
+}
+
+function renderLinkChips(links, canDelete = false) {
+    if (!links || links.length === 0) return '';
+
+    return links.map((href, idx) => {
+        const label = shortenUrlDisplay(href);
+        return `
+            <span class="inline-flex items-center bg-blue-50 border border-blue-200 rounded text-[11px] font-medium text-blue-700 overflow-hidden" onclick="event.stopPropagation()">
+                <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(href)}" class="inline-flex items-center space-x-1 px-1.5 py-0.5 hover:bg-blue-100 no-underline transition cursor-pointer">
+                    <span>🔗</span>
+                    <span>${escapeHtml(label)}</span>
+                </a>
+                ${canDelete ? `<button type="button" data-remove-link-idx="${idx}" title="Remove link" class="remove-link-chip-btn px-1 py-0.5 text-[10px] text-blue-400 hover:text-red-600 hover:bg-red-50 font-bold cursor-pointer transition border-l border-blue-200/70">✕</button>` : ''}
+            </span>
+        `;
+    }).join('');
+}
 
 // Leaflet-powered image modal with cursor-focused pan/zoom & transparent backdrop blur
 function openImageModal(imgSrc) {
@@ -1027,7 +1147,7 @@ function triggerIssuePopover(clickEvent, err) {
                             <span class="text-slate-400 font-normal">replied</span>
                         </span>
                     </div>
-                    <div class="text-xs text-slate-800 font-medium whitespace-pre-wrap leading-tight break-words px-0.5 select-text cursor-text">${c.comment_text}</div>
+                    <div class="text-xs text-slate-800 font-medium whitespace-pre-wrap leading-tight break-words px-0.5 select-text cursor-text">${formatTextWithLinks(c.comment_text)}</div>
                 </div>
             `;
         });
@@ -1062,7 +1182,7 @@ function triggerIssuePopover(clickEvent, err) {
         </div>
 
         <div class="w-full space-y-1">
-            <div class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${err.description ? err.description : '<span class="italic text-slate-400 font-normal">No description</span>'}</div>
+            <div class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${err.description ? formatTextWithLinks(err.description) : '<span class="italic text-slate-400 font-normal">No description</span>'}</div>
 
             ${attachmentsHTML}
             ${commentsHTML}
@@ -1537,7 +1657,7 @@ function renderCommentsSync(err, item, forceShowInput = false) {
                         <span class="text-slate-400 font-normal">replied</span>
                     </span>
                 </div>
-                <div class="text-xs text-slate-800 font-medium whitespace-pre-wrap leading-tight break-words px-0.5 select-text cursor-text">${c.comment_text}</div>
+                <div class="text-xs text-slate-800 font-medium whitespace-pre-wrap leading-tight break-words px-0.5 select-text cursor-text">${formatTextWithLinks(c.comment_text)}</div>
             </div>
         `;
     });
@@ -1557,11 +1677,13 @@ function renderCommentsSync(err, item, forceShowInput = false) {
     // --------------------------
 
     // 2. CURRENT USER'S EDITABLE REPLY BOX
-    const showUserInput = Boolean(userCommentId) || forceShowInput;
+    const showUserInput = Boolean(userComment) || forceShowInput;
 
     if (showUserInput) {
         const userReplyTooltip = formatCreatedTooltip(userComment?.created_at, 'Replied');
         const userReplyTitleAttr = userReplyTooltip ? `data-date-tooltip="${userReplyTooltip}"` : '';
+        const parsedReply = extractLinksFromText(userCommentText);
+        const commentLinkChips = renderLinkChips(parsedReply.links, true);
 
         listHtml += `
             <div id="user-comment-zone-${err.id}" class="saved-comment-card ${inputCardClass} p-1 rounded">
@@ -1572,9 +1694,10 @@ function renderCommentsSync(err, item, forceShowInput = false) {
                     </span>
                 </div>
                 <div class="relative w-full flex items-center">
-                    <textarea id="user-comment-input-${err.id}" rows="1" placeholder="Write a reply..." class="w-full border border-slate-300 rounded pl-2 ${userCommentText ? 'pr-5' : 'pr-2'} py-1 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 select-text resize-none block bg-white/90 leading-tight" style="height: auto; min-height: 26px;">${userCommentText}</textarea>
+                    <textarea id="user-comment-input-${err.id}" rows="1" placeholder="Write a reply..." class="w-full border border-slate-300 rounded pl-2 ${userCommentText ? 'pr-5' : 'pr-2'} py-1 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 select-text resize-none block bg-white/90 leading-tight" style="height: auto; min-height: 26px;">${escapeHtml(parsedReply.cleanText)}</textarea>
                     ${userCommentText ? `<button id="delete-user-comment-${err.id}" type="button" title="Delete reply" class="absolute right-1 text-xs text-red-400 hover:text-red-600 font-bold cursor-pointer transition px-0.5 z-10">✕</button>` : ''}
                 </div>
+                <div id="user-comment-links-${err.id}" class="${commentLinkChips ? 'flex' : 'hidden'} flex-wrap gap-1 pt-1">${commentLinkChips}</div>
             </div>
         `;
     }
@@ -1584,14 +1707,48 @@ function renderCommentsSync(err, item, forceShowInput = false) {
     commentsList.innerHTML = listHtml;
 
     const commentInput = commentsList.querySelector(`#user-comment-input-${err.id}`);
+    const commentLinks = commentsList.querySelector(`#user-comment-links-${err.id}`);
     const deleteCommentBtn = commentsList.querySelector(`#delete-user-comment-${err.id}`);
+    let replyLinks = extractLinksFromText(userCommentText).links;
+
+    const renderReplyChips = () => {
+        if (!commentLinks) return;
+        const chips = renderLinkChips(replyLinks, true);
+        commentLinks.innerHTML = chips;
+        commentLinks.classList.toggle('hidden', !chips);
+        commentLinks.classList.toggle('flex', Boolean(chips));
+
+        commentLinks.querySelectorAll('.remove-link-chip-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                const idx = Number(btn.getAttribute('data-remove-link-idx'));
+                replyLinks.splice(idx, 1);
+                renderReplyChips();
+                if (commentInput) commentInput.dispatchEvent(new Event('blur'));
+            });
+        });
+    };
+    renderReplyChips();
 
     if (commentInput) {
         commentInput.style.height = 'auto';
         commentInput.style.height = commentInput.scrollHeight + 'px';
 
+        const pullLinksFromReply = () => {
+            const extracted = extractLinksFromText(commentInput.value);
+            if (extracted.links.length > 0) {
+                replyLinks = Array.from(new Set([...replyLinks, ...extracted.links]));
+                commentInput.value = extracted.cleanText;
+                commentInput.style.height = 'auto';
+                commentInput.style.height = commentInput.scrollHeight + 'px';
+                renderReplyChips();
+            }
+        };
+
         const commitComment = async () => {
-            const val = commentInput.value.trim();
+            pullLinksFromReply();
+            const val = combineTextAndLinks(commentInput.value, replyLinks);
 
             if (!val) {
                 if (userCommentId) {
@@ -1628,7 +1785,7 @@ function renderCommentsSync(err, item, forceShowInput = false) {
                 window.activeComments[err.id].push(payload);
             }
 
-            renderCommentsSync(err, item, true);
+            renderCommentsSync(err, item, false);
 
             const { data: upsertRes } = await supabaseClient
                 .from('map_error_comments')
@@ -1652,6 +1809,12 @@ function renderCommentsSync(err, item, forceShowInput = false) {
         commentInput.addEventListener('input', () => {
             commentInput.style.height = 'auto';
             commentInput.style.height = commentInput.scrollHeight + 'px';
+        });
+
+        commentInput.addEventListener('paste', () => {
+            setTimeout(() => {
+                pullLinksFromReply();
+            }, 0);
         });
 
         commentInput.addEventListener('keydown', (e) => {
@@ -2205,11 +2368,14 @@ function renderUI() {
         const cachedAttachments = (window.activeAttachments && window.activeAttachments[err.id]) || [];
         const attachmentsClass = cachedAttachments.length > 0 ? '' : 'hidden';
 
-        // 1. Conditional Description (Textarea for authors, plain text for non-authors)
+        const parsedDesc = extractLinksFromText(err.description);
+        const descLinkChips = renderLinkChips(parsedDesc.links, userCanEdit);
         const descriptionHTML = userCanEdit ? `
             <textarea id="input-${err.id}" rows="1" oninput="this.style.height = 'auto'; this.style.height = this.scrollHeight + 'px';" class="w-full border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 select-text resize-none overflow-hidden block bg-white" style="height: auto; min-height: 28px;"></textarea>
+            <div id="input-links-${err.id}" class="${descLinkChips ? 'flex' : 'hidden'} flex-wrap gap-1 pt-0.5">${descLinkChips}</div>
         ` : `
-            <div id="input-${err.id}" class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${err.description ? err.description : '<span class="italic text-slate-400 font-normal">No description</span>'}</div>
+            <div id="input-${err.id}" class="description-text w-full px-1 py-0.5 text-xs font-semibold text-slate-800 whitespace-pre-wrap break-words leading-snug select-text cursor-text">${parsedDesc.cleanText ? escapeHtml(parsedDesc.cleanText) : (parsedDesc.links.length ? '' : '<span class="italic text-slate-400 font-normal">No description</span>')}</div>
+            <div id="input-links-${err.id}" class="${descLinkChips ? 'flex' : 'hidden'} flex-wrap gap-1 pt-0.5">${descLinkChips}</div>
         `;
 
         // 2. Conditional Layer Display (Interactive picker for authors, plain text for non-authors)
@@ -2645,75 +2811,130 @@ if (attachBtn && fileInput) {
             });
         }
 
-const inlineInput = item.querySelector(`#input-${err.id}`);
+        const inlineInput = item.querySelector(`#input-${err.id}`);
+        const inlineLinks = item.querySelector(`#input-links-${err.id}`);
+
+        // Track extracted links on the card element
+        if (isNewCard || document.activeElement !== inlineInput) {
+            item._descLinks = [...parsedDesc.links];
+        }
+
+        const renderDescChips = () => {
+            if (!inlineLinks) return;
+            const chips = renderLinkChips(item._descLinks || [], userCanEdit);
+            inlineLinks.innerHTML = chips;
+            inlineLinks.classList.toggle('hidden', !chips);
+            inlineLinks.classList.toggle('flex', Boolean(chips));
+
+            if (userCanEdit) {
+                inlineLinks.querySelectorAll('.remove-link-chip-btn').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        const idx = Number(btn.getAttribute('data-remove-link-idx'));
+                        item._descLinks.splice(idx, 1);
+                        renderDescChips();
+                        const combined = combineTextAndLinks(inlineInput ? inlineInput.value : '', item._descLinks);
+                        saveInlineDescription(err.id, combined);
+                    });
+                });
+            }
+        };
+
+        const pullLinksFromTextarea = () => {
+            if (!inlineInput || inlineInput.tagName !== 'TEXTAREA') return;
+            const extracted = extractLinksFromText(inlineInput.value);
+            if (extracted.links.length > 0) {
+                item._descLinks = Array.from(new Set([...(item._descLinks || []), ...extracted.links]));
+                inlineInput.value = extracted.cleanText;
+                inlineInput.style.height = 'auto';
+                inlineInput.style.height = inlineInput.scrollHeight + 'px';
+                renderDescChips();
+            }
+        };
+
         if (inlineInput) {
             if (userCanEdit && inlineInput.tagName === 'TEXTAREA') {
                 inlineInput.placeholder = err.tool_type === 'text' ? 'Type text to overlay on map...' : 'Type error description...';
 
                 if (document.activeElement !== inlineInput) {
-                    inlineInput.value = err.description || '';
+                    inlineInput.value = parsedDesc.cleanText;
                 }
+                renderDescChips();
 
                 inlineInput.removeAttribute('readonly');
                 inlineInput.classList.remove('bg-slate-100', 'text-slate-500', 'cursor-not-allowed');
                 inlineInput.classList.add('bg-white', 'text-slate-800');
 
-                // Clipboard paste listener for direct image attachment
-                inlineInput.addEventListener('paste', async (e) => {
-                    const clipboardData = e.clipboardData || window.clipboardData;
-                    if (!clipboardData || !clipboardData.items) return;
+                if (isNewCard) {
+                    // Clipboard paste listener: handles both images AND auto-extracting pasted URLs
+                    inlineInput.addEventListener('paste', async (e) => {
+                        const clipboardData = e.clipboardData || window.clipboardData;
+                        if (!clipboardData || !clipboardData.items) return;
 
-                    const items = clipboardData.items;
-                    let imageFile = null;
+                        const items = clipboardData.items;
+                        let imageFile = null;
 
-                    for (let i = 0; i < items.length; i++) {
-                        if (items[i].type.indexOf('image') !== -1) {
-                            imageFile = items[i].getAsFile();
-                            break;
-                        }
-                    }
-
-                    if (imageFile) {
-                        e.preventDefault();
-                        
-                        const userIdent = getCurrentUserIdentifierSync();
-                        const fileName = imageFile.name || `pasted_image_${Date.now()}.png`;
-                        const filePath = `issue_${err.id}/${Date.now()}_${fileName}`;
-
-                        const { data: uploadData, error: uploadError } = await supabaseClient.storage
-                            .from('issue_files')
-                            .upload(filePath, imageFile);
-
-                        if (!uploadError && uploadData) {
-                            const { data: publicUrlData } = supabaseClient.storage.from('issue_files').getPublicUrl(filePath);
-                            const newAttachment = {
-                                error_id: err.id,
-                                file_name: fileName,
-                                file_url: publicUrlData.publicUrl,
-                                uploaded_by: userIdent
-                            };
-
-                            const { data: insertData } = await supabaseClient
-                                .from('map_error_attachments')
-                                .insert([newAttachment])
-                                .select();
-
-                            if (insertData && insertData.length > 0) {
-                                newAttachment.id = insertData[0].id;
+                        for (let i = 0; i < items.length; i++) {
+                            if (items[i].type.indexOf('image') !== -1) {
+                                imageFile = items[i].getAsFile();
+                                break;
                             }
-
-                            if (!window.activeAttachments[err.id]) window.activeAttachments[err.id] = [];
-                            window.activeAttachments[err.id].push(newAttachment);
-                            renderAttachmentsSync(err, attachmentsContainer);
-                        } else if (uploadError) {
-                            console.error('[Paste Image Upload Error]', uploadError.message);
                         }
-                    }
-                });
+
+                        if (imageFile) {
+                            e.preventDefault();
+                            
+                            const userIdent = getCurrentUserIdentifierSync();
+                            const fileName = imageFile.name || `pasted_image_${Date.now()}.png`;
+                            const filePath = `issue_${err.id}/${Date.now()}_${fileName}`;
+
+                            const { data: uploadData, error: uploadError } = await supabaseClient.storage
+                                .from('issue_files')
+                                .upload(filePath, imageFile);
+
+                            if (!uploadError && uploadData) {
+                                const { data: publicUrlData } = supabaseClient.storage.from('issue_files').getPublicUrl(filePath);
+                                const newAttachment = {
+                                    error_id: err.id,
+                                    file_name: fileName,
+                                    file_url: publicUrlData.publicUrl,
+                                    uploaded_by: userIdent
+                                };
+
+                                const { data: insertData } = await supabaseClient
+                                    .from('map_error_attachments')
+                                    .insert([newAttachment])
+                                    .select();
+
+                                if (insertData && insertData.length > 0) {
+                                    newAttachment.id = insertData[0].id;
+                                }
+
+                                if (!window.activeAttachments[err.id]) window.activeAttachments[err.id] = [];
+                                window.activeAttachments[err.id].push(newAttachment);
+                                renderAttachmentsSync(err, attachmentsContainer);
+                            } else if (uploadError) {
+                                console.error('[Paste Image Upload Error]', uploadError.message);
+                            }
+                        } else {
+                            // Let the paste finish, then pop any URL out into a chip and save
+                            setTimeout(() => {
+                                pullLinksFromTextarea();
+                                const combined = combineTextAndLinks(inlineInput.value, item._descLinks);
+                                saveInlineDescription(err.id, combined);
+                            }, 0);
+                        }
+                    });
+                }
             } else if (!userCanEdit && inlineInput.tagName === 'DIV') {
-                // Read-only text mode handled by innerHTML template above
+                inlineInput.innerHTML = parsedDesc.cleanText
+                    ? escapeHtml(parsedDesc.cleanText)
+                    : (parsedDesc.links.length ? '' : '<span class="italic text-slate-400 font-normal">No description</span>');
+                renderDescChips();
             }
         }
+
         // Card-wide click listener: Clicks on card padding toggle issue status
         if (isNewCard) {
             item.addEventListener('pointerdown', () => {
@@ -2774,7 +2995,11 @@ const inlineInput = item.querySelector(`#input-${err.id}`);
                     }
                 });
                 inlineInput.addEventListener('keyup', (e) => e.stopPropagation());
-                inlineInput.addEventListener('blur', () => saveInlineDescription(err.id, inlineInput.value));
+                inlineInput.addEventListener('blur', () => {
+                    pullLinksFromTextarea();
+                    const combined = combineTextAndLinks(inlineInput.value, item._descLinks);
+                    saveInlineDescription(err.id, combined);
+                });
             }
             if (userCanEdit && typeof newlyCreatedPinId !== 'undefined' && err.id === newlyCreatedPinId) inputToFocus = inlineInput;
         } else {
@@ -2787,7 +3012,11 @@ const inlineInput = item.querySelector(`#input-${err.id}`);
                     }
                 });
                 inlineInput.addEventListener('keyup', (e) => e.stopPropagation());
-                inlineInput.addEventListener('blur', () => saveInlineDescription(err.id, inlineInput.value));
+                inlineInput.addEventListener('blur', () => {
+                    pullLinksFromTextarea();
+                    const combined = combineTextAndLinks(inlineInput.value, item._descLinks);
+                    saveInlineDescription(err.id, combined);
+                });
             }
             if (userCanEdit && typeof newlyCreatedPinId !== 'undefined' && err.id === newlyCreatedPinId) inputToFocus = inlineInput;
         }

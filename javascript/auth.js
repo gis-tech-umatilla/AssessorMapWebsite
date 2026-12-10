@@ -4,10 +4,26 @@ const authErrorMsg = document.getElementById('authErrorMsg');
 const userBadge = document.getElementById('userBadge');
 const signOutBtn = document.getElementById('signOutBtn');
 
-document.addEventListener('DOMContentLoaded', () => {
-    renderAuthButtons();
-    initAuthCheck();
-});
+let isAppInitialized = false;
+
+// Run immediately (since auth.js is at the bottom of <body>, DOM elements already exist)
+renderAuthButtons();
+initAuthCheck();
+
+function showAuthGate() {
+    document.documentElement.classList.remove('has-cached-auth');
+    if (authGate) {
+        authGate.classList.remove('hidden');
+        authGate.classList.add('flex');
+    }
+}
+
+function hideAuthGate() {
+    if (authGate) {
+        authGate.classList.add('hidden');
+        authGate.classList.remove('flex');
+    }
+}
 
 function renderAuthButtons() {
     if (!authContent) return;
@@ -72,10 +88,9 @@ async function startOAuthLogin(provider, scopes = null) {
     }
 }
 
-async function initAuthCheck() {
-    const { data: { session } } = await supabaseClient.auth.getSession();
-    evaluateUserSession(session);
-
+function initAuthCheck() {
+    // In Supabase v2, onAuthStateChange fires immediately with INITIAL_SESSION,
+    // so we don't need a separate getSession() call that double-triggers initialization.
     supabaseClient.auth.onAuthStateChange((_event, session) => {
         evaluateUserSession(session);
     });
@@ -107,39 +122,50 @@ function evaluateUserSession(session) {
             .map(e => e.toLowerCase());
 
         if (userEmail && allowed.includes(userEmail)) {
-            if (authGate) authGate.classList.add('hidden');
+            hideAuthGate();
             if (userBadge) userBadge.innerText = userEmail;
 
-            // 1. Issue Tracker (index.html): Direct triggers
-            if (typeof fetchMapsDirectory === 'function') {
-                fetchMapsDirectory();
-            }
-            if (typeof initializeRealtimeSync === 'function') {
-                initializeRealtimeSync();
-            }
+            // Only initialize data fetches & auth:success once per page load
+            if (!isAppInitialized) {
+                isAppInitialized = true;
 
-            // 2. Comparison Tool (comparisontool.html): Event trigger
-            window.dispatchEvent(new CustomEvent('auth:success', {
-                detail: {
-                    user: session.user,
-                    email: userEmail,
-                    prefix: getEmailPrefix(userEmail)
+                // 1. Issue Tracker (index.html): Direct triggers
+                if (typeof fetchMapsDirectory === 'function') {
+                    fetchMapsDirectory();
                 }
-            }));
+                if (typeof initializeRealtimeSync === 'function') {
+                    initializeRealtimeSync();
+                }
+
+                // 2. Comparison Tool (comparisontool.html): Event trigger
+                window.dispatchEvent(new CustomEvent('auth:success', {
+                    detail: {
+                        user: session.user,
+                        email: userEmail,
+                        prefix: getEmailPrefix(userEmail)
+                    }
+                }));
+            }
         } else {
-            if (authGate) authGate.classList.remove('hidden');
+            isAppInitialized = false;
+            showAuthGate();
             if (authErrorMsg) {
                 authErrorMsg.innerText = `Access Denied: ${userEmail || 'Account'} is not authorized.`;
                 authErrorMsg.classList.remove('hidden');
             }
         }
     } else {
-        if (authGate) authGate.classList.remove('hidden');
+        // Don't flash the gate mid-redirect while Supabase parses the OAuth URL hash
+        if (window.location.hash.includes('access_token=')) return;
+
+        isAppInitialized = false;
+        showAuthGate();
     }
 }
 
 if (signOutBtn) {
     signOutBtn.addEventListener('click', async () => {
+        document.documentElement.classList.remove('has-cached-auth');
         await supabaseClient.auth.signOut();
         window.location.reload();
     });

@@ -1,5 +1,25 @@
 <!DOCTYPE html>
 <html lang="en">
+    <!-- Pre-paint Auth Check (Prevents Login Gate Flash) -->
+    <style>
+        html.has-cached-auth #authGate { display: none !important; }
+    </style>
+    <script>
+        (function() {
+            try {
+                const hasOAuthHash = window.location.hash.includes('access_token=');
+                const hasSession = Object.keys(localStorage).some(k => {
+                    if (!k.startsWith('sb-') || !k.endsWith('-auth-token')) return false;
+                    const data = JSON.parse(localStorage.getItem(k));
+                    return data && data.access_token;
+                });
+                if (hasSession || hasOAuthHash) {
+                    document.documentElement.classList.add('has-cached-auth');
+                }
+            } catch (e) {}
+        })();
+    </script>
+</head>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -345,6 +365,7 @@
     <!-- Application Modules for Auth (Ensuring it matches your other pages) -->
     <script src="config.js"></script>
     <script src="javascript/auth.js"></script>
+    <script src="javascript/helpers.js"></script>
 
     <script>
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';

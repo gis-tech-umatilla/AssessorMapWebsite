@@ -18,25 +18,33 @@
 }
 
 /* Custom Sleek Scrollbars */
-#mapList, #sidebarList, body {
+#mapList, #sidebarList, #sidebarStageCalib, #sidebarStageOverlay, body {
     scrollbar-width: thin;
 }
 
-#mapList {
+#mapList, #sidebarStageCalib, #sidebarStageOverlay {
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
 }
-#mapList::-webkit-scrollbar {
+#mapList::-webkit-scrollbar,
+#sidebarStageCalib::-webkit-scrollbar,
+#sidebarStageOverlay::-webkit-scrollbar {
     width: 6px;
 }
-#mapList::-webkit-scrollbar-track {
+#mapList::-webkit-scrollbar-track,
+#sidebarStageCalib::-webkit-scrollbar-track,
+#sidebarStageOverlay::-webkit-scrollbar-track {
     background: transparent;
 }
-#mapList::-webkit-scrollbar-thumb {
+#mapList::-webkit-scrollbar-thumb,
+#sidebarStageCalib::-webkit-scrollbar-thumb,
+#sidebarStageOverlay::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.25);
     border-radius: 9999px;
 }
-#mapList::-webkit-scrollbar-thumb:hover {
+#mapList::-webkit-scrollbar-thumb:hover,
+#sidebarStageCalib::-webkit-scrollbar-thumb:hover,
+#sidebarStageOverlay::-webkit-scrollbar-thumb:hover {
     background: rgba(255, 255, 255, 0.45);
 }
 
@@ -58,13 +66,23 @@
     background: rgba(0, 0, 0, 0.4);
 }
 
-/* Inset Canvas Render Quality */
-#insetPreviewCanvas {
-    image-rendering: -webkit-optimize-contrast;
-    image-rendering: smooth;
-    image-rendering: auto;
-    transition: transform 0.2s ease-out;
-    transform-origin: center center;
+/* Inset Leaflet Viewport Focus & Cursor States */
+#insetLeafletMap {
+    width: 100%;
+    height: 100%;
+    outline: none;
+}
+
+#insetCanvasWrapper:not(.inset-focused) #insetLeafletMap {
+    cursor: pointer !important;
+}
+
+#insetCanvasWrapper.inset-focused #insetLeafletMap {
+    cursor: grab;
+}
+
+#insetCanvasWrapper.inset-focused #insetLeafletMap:active {
+    cursor: grabbing;
 }
 
 /* SVG Overlay: Strictly bounded to the map sheet to prevent bleeding into the void */

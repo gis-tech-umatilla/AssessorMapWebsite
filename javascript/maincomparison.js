@@ -1,10 +1,17 @@
 /**
  * maincomparison.js
  * Primary Controller: App state, Leaflet lifecycle, directory population,
- * stage orchestration, and stable high-DPI compositing (Zero-Flicker).
+ * stage orchestration, high-DPI compositing, and vector/TIFF viewport patch wiring.
  */
 (() => {
     'use strict';
+
+    // Base raster scale matches mapViewer.js & SharedMapLoader (1.8x) for PDFs,
+    // while TIFFs cap base sheet dimensions for fast pan/zoom & stream high-res
+    // patches from full-resolution TIFF pixels when zoomed in.
+    const BASE_RENDER_SCALE = 1.8;
+    const MAX_PDF_BASE_DIM = 11000;
+    const MAX_TIFF_BASE_DIM = 3072; // Keeps full-sheet VRAM low (~28 MB per sheet) & warping fast
 
     // Global State
     let isFullViewMode = true; // Full View ON by default
@@ -21,6 +28,11 @@
     let activeNewFileObj = null;
     let activeOldFileObj = null;
 
+    // Track generated overlay Object URLs for clean memory revocation
+    let activeCalibImgUrl = null;
+    let activeCompOldUrl = null;
+    let activeCompNewUrl = null;
+
     let primaryMap = null;
     let calibOverlay = null;
     let svgOverlayLayer = null;
@@ -28,8 +40,13 @@
     let initialCalibZoom = null;
     let lockedComparisonMinZoom = null; // Preserved across Full View / Cropped View toggles
 
+    // Raster + PDFPageProxy / High-Res TIFF references for Stage 1 & Stage 2 patching
     let pdfImageNew = null;
     let pdfImageOld = null;
+    let pdfPageNew = null;
+    let pdfPageOld = null;
+    let tiffHighResNew = null; // { rgba, w, h }
+    let tiffHighResOld = null; // { rgba, w, h }
     let dimNew = { w: 0, h: 0 };
     let dimOld = { w: 0, h: 0 };
 
@@ -55,9 +72,12 @@
         cursorInstructionBadge: document.getElementById('cursorInstructionBadge'),
         cursorInstructionText: document.getElementById('cursorInstructionText'),
         insetPreviewCard: document.getElementById('insetPreviewCard'),
-        insetPreviewCanvas: document.getElementById('insetPreviewCanvas'),
+        insetCanvasWrapper: document.getElementById('insetCanvasWrapper'),
+        insetLeafletMap: document.getElementById('insetLeafletMap'),
+        insetFocusBadge: document.getElementById('insetFocusBadge'),
         insetZoomInBtn: document.getElementById('insetZoomInBtn'),
-        insetZoomOutBtn: document.getElementById('insetZoomOutBtn')
+        insetZoomOutBtn: document.getElementById('insetZoomOutBtn'),
+        insetZoomResetBtn: document.getElementById('insetZoomResetBtn')
     });
 
     window.ComparisonTools.init({
@@ -82,7 +102,7 @@
         valOldTransparency: document.getElementById('valOldTransparency')
     });
 
-    // Bounded Zoom Wheel Filter
+    // Bounded Zoom Wheel Filter (supports primaryMap and both Side-by-Side panes)
     if (mapViewport && !mapViewport._wheelFilterBound) {
         mapViewport._wheelFilterBound = true;
         mapViewport.addEventListener('wheel', (e) => {
@@ -91,7 +111,15 @@
             const bounds = isCompStage ? window.ComparisonTools.getCompBounds() : currentMapBounds;
             if (!activeMap || !bounds) return;
 
-            const containerPoint = activeMap.mouseEventToContainerPoint(e);
+            let containerPoint;
+            const sideOldEl = e.target.closest?.('#sideMapOld');
+            if (isCompStage && window.ComparisonTools.getMode() === 'sidebyside' && sideOldEl) {
+                const rect = sideOldEl.getBoundingClientRect();
+                containerPoint = L.point(e.clientX - rect.left, e.clientY - rect.top);
+            } else {
+                containerPoint = activeMap.mouseEventToContainerPoint(e);
+            }
+
             const latLng = activeMap.containerPointToLatLng(containerPoint);
             const mapBounds = L.latLngBounds(bounds);
 
@@ -100,6 +128,27 @@
                 e.stopImmediatePropagation();
             }
         }, { capture: true, passive: false });
+    }
+
+    // ========================================================
+    // OBJECT URL MEMORY CLEANUP HELPERS
+    // ========================================================
+    function revokeCalibOverlayUrl() {
+        if (activeCalibImgUrl && activeCalibImgUrl !== activeNewBlobUrl) {
+            URL.revokeObjectURL(activeCalibImgUrl);
+        }
+        activeCalibImgUrl = null;
+    }
+
+    function revokeComparisonBaseUrls() {
+        if (activeCompOldUrl) {
+            URL.revokeObjectURL(activeCompOldUrl);
+            activeCompOldUrl = null;
+        }
+        if (activeCompNewUrl) {
+            URL.revokeObjectURL(activeCompNewUrl);
+            activeCompNewUrl = null;
+        }
     }
 
     // ========================================================
@@ -242,7 +291,7 @@
     }
 
     // ========================================================
-    // PRIMARY LEAFLET MAP LIFECYCLE
+    // PRIMARY LEAFLET MAP LIFECYCLE & PATCH LISTENERS
     // ========================================================
     function getOrCreatePrimaryMap() {
         if (!primaryMap) {
@@ -264,8 +313,29 @@
             primaryMap.createPane('issuesPane');
             primaryMap.getPane('issuesPane').style.zIndex = 650;
 
-            primaryMap.on('move zoom', () => window.ComparisonTools.updateSwipePosition());
-            primaryMap.on('zoom', () => window.CalibrationManager.drawQuadUI());
+            primaryMap.on('zoomstart', () => {
+                if (window.ComparisonTools.getActiveLeaflet() === primaryMap) {
+                    window.ComparisonTools.handleZoomStart();
+                }
+            });
+
+            primaryMap.on('move', () => {
+                window.ComparisonTools.updateSwipePosition();
+                if (window.ComparisonTools.getActiveLeaflet() === primaryMap) {
+                    window.ComparisonTools.scheduleViewportPatch(true);
+                }
+            });
+
+            primaryMap.on('zoom', () => {
+                window.ComparisonTools.updateSwipePosition();
+                window.CalibrationManager.drawQuadUI();
+            });
+
+            primaryMap.on('zoomend moveend', () => {
+                if (window.ComparisonTools.getActiveLeaflet() === primaryMap) {
+                    window.ComparisonTools.scheduleViewportPatch(false);
+                }
+            });
 
             primaryMap.on('mousemove', (e) => window.CalibrationManager.handleMouseMove(e));
             primaryMap.on('click', (e) => {
@@ -284,6 +354,7 @@
     async function loadCalibrationMap(source, baseName, tabType) {
         window.CalibrationManager.setActiveTab(tabType);
         window.CalibrationManager.setCalibrating(true);
+        window.ComparisonTools.clearCalibrationPatchContext();
 
         if (tabType === 'New') {
             activeNewMapSource = source;
@@ -293,27 +364,44 @@
             activeOldMapName = baseName;
         }
 
-        placeholderText.innerHTML = "<p class='text-[#1985a1] font-semibold animate-pulse'>Rendering High-DPI Map Sheet...</p>";
+        placeholderText.innerHTML = "<p class='text-[#1985a1] font-semibold animate-pulse'>Rendering Map Sheet...</p>";
         placeholderText.classList.remove('hidden');
         placeholderText.style.display = 'block';
 
         try {
             const pageNum = (tabType === 'New') ? activeNewPageNum : activeOldPageNum;
-            // AFTER (300 DPI with higher ceiling):
-            const targetDpiScale = 200 / 72; // 4.1667
-            const maxPixelCeiling = 11000;    // Allows standard 24" x 36" sheets to hit full 300 DPI without downscaling
+            const isTiff = window.SharedMapLoader.isTiffSource(source);
 
-            const res = window.SharedMapLoader.isTiffSource(source)
-                ? await window.SharedMapLoader.loadTiff(source, maxPixelCeiling)
-                : await window.SharedMapLoader.loadPdfPage(source, pageNum, targetDpiScale, maxPixelCeiling);
+            const res = isTiff
+                ? await window.SharedMapLoader.loadTiff(source, MAX_TIFF_BASE_DIM)
+                : await window.SharedMapLoader.loadPdfPage(source, pageNum, BASE_RENDER_SCALE, MAX_PDF_BASE_DIM);
+
+            const tiffHighRes = isTiff && res.fullRgba && res.fullW && res.fullH
+                ? { rgba: res.fullRgba, w: res.fullW, h: res.fullH }
+                : null;
 
             if (tabType === 'New') {
+                if (activeNewBlobUrl && activeNewBlobUrl !== res.imgUrl) {
+                    URL.revokeObjectURL(activeNewBlobUrl);
+                }
+                activeNewBlobUrl = res.imgUrl;
                 pdfImageNew = res.imgData;
+                pdfPageNew = res.page || null;
+                tiffHighResNew = tiffHighRes;
                 dimNew = { w: res.w, h: res.h };
-                window.CalibrationManager.setNewMapImage(res.imgData, res.w, res.h);
+                window.CalibrationManager.setNewMapImage(
+                    res.imgData,
+                    res.w,
+                    res.h,
+                    res.imgUrl,
+                    res.page || null,
+                    tiffHighRes
+                );
                 document.getElementById('instructionNewMap')?.classList.remove('hidden');
             } else {
                 pdfImageOld = res.imgData;
+                pdfPageOld = res.page || null;
+                tiffHighResOld = tiffHighRes;
                 dimOld = { w: res.w, h: res.h };
                 document.getElementById('instructionOldMap')?.classList.remove('hidden');
             }
@@ -327,12 +415,18 @@
 
             zoomControls.classList.remove('hidden');
             zoomControls.style.display = 'flex';
-            
+
             const map = getOrCreatePrimaryMap();
             currentMapBounds = [[0, 0], [res.h, res.w]];
 
             if (calibOverlay) map.removeLayer(calibOverlay);
-            calibOverlay = L.imageOverlay(res.imgUrl, currentMapBounds, { pane: 'tilePane', zIndex: 10 }).addTo(map);
+            revokeCalibOverlayUrl();
+            activeCalibImgUrl = res.imgUrl;
+
+            calibOverlay = L.imageOverlay(res.imgUrl, currentMapBounds, {
+                pane: 'tilePane',
+                zIndex: 100
+            }).addTo(map);
 
             if (vectorDrawingOverlay) {
                 vectorDrawingOverlay.setAttribute('viewBox', `0 0 ${res.w} ${res.h}`);
@@ -346,10 +440,23 @@
             }
 
             map.invalidateSize();
-            map.setMinZoom(-20); // Unlock previous map's minZoom so fitBounds isn't clamped
+            map.setMinZoom(-20);
             map.fitBounds(currentMapBounds, { padding: [15, 15], animate: false });
             initialCalibZoom = map.getZoom();
             map.setMinZoom(initialCalibZoom);
+
+            // Register Stage 1 patch context for PDFs AND capped TIFFs with high-res backing
+            if (res.page || tiffHighRes) {
+                window.ComparisonTools.setCalibrationPatchContext({
+                    map,
+                    page: res.page || null,
+                    tiffHighRes,
+                    bounds: currentMapBounds,
+                    initialFitZoom: initialCalibZoom
+                });
+            } else {
+                window.ComparisonTools.clearCalibrationPatchContext();
+            }
 
             window.CalibrationManager.setPrimaryMap(map, currentMapBounds, initialCalibZoom);
             updateHeaderTitle(baseName);
@@ -358,10 +465,13 @@
             window.CalibrationManager.clearTempPreview();
             window.CalibrationManager.drawQuadUI();
 
-            // Background OSNAP vertex indexing
-            window.MapWarpMath.extractPdfVectorVertices(source, pageNum, res.w, res.h).then(grid => {
-                window.CalibrationManager.setSpatialGrid(tabType, grid);
-            });
+            if (!isTiff) {
+                window.MapWarpMath.extractPdfVectorVertices(source, pageNum, res.w, res.h).then(grid => {
+                    window.CalibrationManager.setSpatialGrid(tabType, grid);
+                });
+            } else {
+                window.CalibrationManager.setSpatialGrid(tabType, null);
+            }
 
         } catch (err) {
             console.error("Error loading calibration map:", err);
@@ -394,10 +504,14 @@
                 const baseName = getCleanFileName(oldSource);
                 loadCalibrationMap(oldSource, baseName, 'Old');
             } else {
+                window.ComparisonTools.clearCalibrationPatchContext();
+
                 if (calibOverlay && primaryMap) {
                     primaryMap.removeLayer(calibOverlay);
                     calibOverlay = null;
                 }
+                revokeCalibOverlayUrl();
+
                 if (svgOverlayLayer && primaryMap) {
                     primaryMap.removeLayer(svgOverlayLayer);
                     svgOverlayLayer = null;
@@ -427,10 +541,14 @@
     // ========================================================
     function startComparisonMode() {
         window.CalibrationManager.setCalibrating(false);
+        window.ComparisonTools.clearCalibrationPatchContext();
 
+        const isSideBySide = window.ComparisonTools.getMode() === 'sidebyside';
         primaryMapEl.classList.remove('calib-mode');
-        primaryMapEl.classList.remove('hidden');
-        primaryMapEl.style.display = 'block';
+        if (!isSideBySide) {
+            primaryMapEl.classList.remove('hidden');
+            primaryMapEl.style.display = 'block';
+        }
 
         zoomControls.classList.remove('hidden');
         zoomControls.style.display = 'flex';
@@ -446,6 +564,8 @@
             primaryMap.removeLayer(calibOverlay);
             calibOverlay = null;
         }
+        revokeCalibOverlayUrl();
+
         if (svgOverlayLayer && primaryMap) {
             primaryMap.removeLayer(svgOverlayLayer);
             svgOverlayLayer = null;
@@ -512,41 +632,69 @@
             );
         }
 
+        // Fast JPEG encoding for large capped base bitmaps keeps memory & encode latency low;
+        // zoomed views stream crisp high-res patches on demand.
+        const useFastOldJpeg = (cropW * cropH) > 2500000;
+        const oldMime = useFastOldJpeg ? 'image/jpeg' : 'image/png';
+        const oldQuality = useFastOldJpeg ? 0.88 : undefined;
+
         cOld.toBlob(blobOld => {
             cNew.toBlob(blobNew => {
+                revokeComparisonBaseUrls();
+
                 const urlOld = URL.createObjectURL(blobOld);
                 const urlNew = URL.createObjectURL(blobNew);
+                activeCompOldUrl = urlOld;
+                activeCompNewUrl = urlNew;
+
                 const compBounds = [[0, 0], [cropH, cropW]];
+                const fullOldBounds = [[0, 0], [dimOld.h, dimOld.w]];
+                const fullNewBounds = [[0, 0], [dimNew.h, dimNew.w]];
 
                 const map = getOrCreatePrimaryMap();
-                map.invalidateSize();
-                map.setMinZoom(-20);
+                const isPrimaryVisible = primaryMapEl && primaryMapEl.clientWidth > 0;
 
-                // Calculate the required zoom-out level for both maps' full sizes and shapes
-                const boundsNew = [[0, 0], [dimNew.h, dimNew.w]];
-                const boundsOld = [[0, 0], [dimOld.h, dimOld.w]];
-                const zoomFitNew = map.getBoundsZoom(boundsNew, false, [10, 10]);
-                const zoomFitOld = map.getBoundsZoom(boundsOld, false, [10, 10]);
-                const zoomFitComp = map.getBoundsZoom(compBounds, false, [10, 10]);
+                if (isPrimaryVisible) {
+                    map.invalidateSize();
+                    map.setMinZoom(-20);
 
-                // Lock max zoom-out once to the largest extent (lowest zoom value) between the two maps
-                if (lockedComparisonMinZoom === null) {
-                    lockedComparisonMinZoom = Math.min(zoomFitNew, zoomFitOld, zoomFitComp);
+                    if (lockedComparisonMinZoom === null) {
+                        const zoomFitNew = map.getBoundsZoom(fullNewBounds, false, [10, 10]);
+                        const zoomFitOld = map.getBoundsZoom(fullOldBounds, false, [10, 10]);
+                        const zoomFitComp = map.getBoundsZoom(compBounds, false, [10, 10]);
+                        lockedComparisonMinZoom = Math.min(zoomFitNew, zoomFitOld, zoomFitComp);
+                    }
+                    map.setMinZoom(lockedComparisonMinZoom);
+                    map.fitBounds(compBounds, { padding: [10, 10], animate: false });
+                } else {
+                    const activeSideMap = window.ComparisonTools.getActiveLeaflet();
+                    if (activeSideMap) {
+                        activeSideMap.fitBounds(compBounds, { padding: [10, 10], animate: false });
+                    }
                 }
-                map.setMinZoom(lockedComparisonMinZoom);
-
-                // Default zoom fits the active comparison bounds (Full View or Cropped View)
-                map.fitBounds(compBounds, { padding: [10, 10], animate: false });
 
                 window.ComparisonTools.startComparison({
                     urlOld,
                     urlNew,
                     bounds: compBounds,
+                    fullOldBounds,
                     map,
-                    initialZoom: lockedComparisonMinZoom
+                    initialZoom: lockedComparisonMinZoom,
+                    patchContext: {
+                        pageOld: pdfPageOld,
+                        pageNew: pdfPageNew,
+                        tiffHighResOld,
+                        tiffHighResNew,
+                        dimOld: { w: dimOld.w, h: dimOld.h },
+                        dimNew: { w: dimNew.w, h: dimNew.h },
+                        matrix: M_old_to_new,
+                        offsetX,
+                        offsetY,
+                        cropH
+                    }
                 });
             }, 'image/png');
-        }, 'image/png');
+        }, oldMime, oldQuality);
     }
 
     // Toggle Full View Button
@@ -575,15 +723,35 @@
 
     if (zReset) {
         zReset.onclick = () => {
+            window.ComparisonTools.hidePatchOverlay();
             const map = window.ComparisonTools.getActiveLeaflet();
             const isCompStage = !document.getElementById('sidebarStageOverlay')?.classList.contains('hidden');
             const b = isCompStage ? window.ComparisonTools.getCompBounds() : currentMapBounds;
             const pad = isCompStage ? [10, 10] : [15, 15];
-            if (map && b) map.fitBounds(b, { padding: pad, animate: false });
+            if (map && b) {
+                map.fitBounds(b, { padding: pad, animate: false });
+                window.ComparisonTools.scheduleViewportPatch(false);
+            }
         };
     }
-    if (zIn) zIn.onclick = () => window.ComparisonTools.getActiveLeaflet()?.zoomIn(0.5);
-    if (zOut) zOut.onclick = () => window.ComparisonTools.getActiveLeaflet()?.zoomOut(0.5);
+    if (zIn) {
+        zIn.onclick = () => {
+            const map = window.ComparisonTools.getActiveLeaflet();
+            if (!map) return;
+            map.zoomIn(0.5, { animate: false });
+            window.ComparisonTools.scheduleViewportPatch(false);
+        };
+    }
+    if (zOut) {
+        zOut.onclick = () => {
+            const map = window.ComparisonTools.getActiveLeaflet();
+            if (!map) return;
+            const minZ = map.getMinZoom();
+            const targetZoom = Math.max(minZ, map.getZoom() - 0.5);
+            map.setZoom(targetZoom, { animate: false });
+            window.ComparisonTools.scheduleViewportPatch(false);
+        };
+    }
 
     // Upload Handlers
     document.getElementById('uploadNewMap')?.addEventListener('change', (e) => {
@@ -615,12 +783,16 @@
         window.CalibrationManager.setCalibrating(true);
         lockedComparisonMinZoom = null;
 
+        window.ComparisonTools.clearCalibrationPatchContext();
         window.ComparisonTools.destroy();
+        revokeComparisonBaseUrls();
 
         if (calibOverlay && primaryMap) {
             primaryMap.removeLayer(calibOverlay);
             calibOverlay = null;
         }
+        revokeCalibOverlayUrl();
+
         if (svgOverlayLayer && primaryMap) {
             primaryMap.removeLayer(svgOverlayLayer);
             svgOverlayLayer = null;

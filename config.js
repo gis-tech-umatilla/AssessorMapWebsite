@@ -9,6 +9,7 @@ const SUPABASE_KEY = "sb_publishable_Tg79inBzykOOvoyN0ne1Jw_i7BpKu4D";
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // --- AUTH & ROSTER SYSTEM CONTROLS ---
+// This is the email provider your county uses. This is for signing into the tool.
 // Options: 'google' | 'azure' (Outlook / Microsoft 365) | 'both'
 const AUTH_PROVIDER = 'google';
 

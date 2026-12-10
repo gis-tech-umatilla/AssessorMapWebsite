@@ -1,5 +1,24 @@
 <!DOCTYPE html>
 <html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Assessor Map Comparison Tool</title>
+    
+    <!-- External Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    
+    <!-- Leaflet CSS & JS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <!-- Styles -->
+    <link rel="stylesheet" href="comparisonstyle.css">
+    <link rel="icon" type="image/x-icon" href="logo.png">
+
     <!-- Pre-paint Auth Check (Prevents Login Gate Flash) -->
     <style>
         html.has-cached-auth #authGate { display: none !important; }
@@ -19,25 +38,6 @@
             } catch (e) {}
         })();
     </script>
-</head>
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Assessor Map Comparison Tool</title>
-    
-    <!-- External Libraries -->
-    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    
-    <!-- Leaflet CSS & JS -->
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    
-    <!-- Styles -->
-    <link rel="stylesheet" href="comparisonstyle.css">
-    <link rel="icon" type="image/x-icon" href="logo.png">
 </head>
 <body class="bg-gray-100 h-screen flex flex-col overflow-hidden select-none">
 
@@ -141,20 +141,26 @@
                             </p>
                         </div>
 
-                        <!-- INLINE INSET PREVIEW CARD WITH ZOOM BUTTONS -->
-                        <div id="insetPreviewCard" class="w-full bg-[#36424a] border border-slate-600/80 rounded-xl p-2.5 shadow-lg flex flex-col space-y-2 hidden mt-3 relative">
+                        <!-- INLINE INSET PREVIEW CARD WITH CLICK-TO-FOCUS LEAFLET & PATCH RENDERING -->
+                        <div id="insetPreviewCard" class="w-full bg-[#36424a] border border-slate-600/80 rounded-xl p-2.5 shadow-lg flex flex-col space-y-2 hidden mt-3 relative transition-colors duration-150">
                             <div class="flex items-center justify-between border-b border-white/10 pb-1">
-                                <span class="text-[10px] font-bold text-[#8AFF47] uppercase tracking-wider">
-                                    NEW MAP SELECTION
-                                </span>
-                                <!-- STEP ZOOM CONTROLS -->
+                                <div class="flex items-center space-x-1.5">
+                                    <span class="text-[10px] font-bold text-[#8AFF47] uppercase tracking-wider">
+                                        NEW MAP SELECTION
+                                    </span>
+                                    <span id="insetFocusBadge" class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-black/30 text-slate-400">
+                                        Click map to pan/zoom
+                                    </span>
+                                </div>
+                                <!-- STEP ZOOM & RESET CONTROLS -->
                                 <div class="flex items-center space-x-1 bg-black/40 p-0.5 rounded border border-white/10">
-                                    <button id="insetZoomInBtn" type="button" class="px-1.5 py-0.5 bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-[10px] font-bold rounded cursor-pointer transition">+</button>
-                                    <button id="insetZoomOutBtn" type="button" class="px-1.5 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px] font-bold rounded cursor-pointer transition opacity-50 cursor-not-allowed" disabled>-</button>
+                                    <button id="insetZoomInBtn" type="button" title="Zoom In" class="px-1.5 py-0.5 bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-[10px] font-bold rounded cursor-pointer transition">+</button>
+                                    <button id="insetZoomOutBtn" type="button" title="Zoom Out" class="px-1.5 py-0.5 bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-[10px] font-bold rounded cursor-pointer transition">-</button>
+                                    <button id="insetZoomResetBtn" type="button" title="Reset Selection View" class="px-1.5 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-[9px] font-bold rounded cursor-pointer transition">↺</button>
                                 </div>
                             </div>
-                            <div id="insetCanvasWrapper" class="w-full bg-white/10 rounded overflow-hidden flex items-center justify-center p-1 relative pointer-events-none">
-                                <canvas id="insetPreviewCanvas" class="block rounded shadow-md max-w-full h-auto object-contain"></canvas>
+                            <div id="insetCanvasWrapper" class="w-full h-56 bg-[#cad5e2] rounded-lg overflow-hidden relative cursor-pointer border border-black/30">
+                                <div id="insetLeafletMap" class="w-full h-full"></div>
                             </div>
                         </div>
                     </div>

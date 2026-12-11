@@ -136,6 +136,45 @@ const GIS_LAYERS_REGISTRY = [
     "WaterBodyText"
 ];
 
+window.AGOL_CONFIG = {
+    enabled: true,
+    layers: [
+        {
+            id: 'tax-lots',
+            name: 'Tax Lots',
+            itemId: '37cf486b6fb742fd86dc45cbda131a0b',
+            url: 'https://services3.arcgis.com/tNPgIZWOB0Efvm0g/arcgis/rest/services/Tax_Lots/FeatureServer',
+            layerId: 0,
+            enabledByDefault: false,
+            popupEnabled: true,
+            vectorDerivedCoordinates: true,
+            outFields: '*'
+        },
+        {
+            id: 'county-owned-roads',
+            name: 'County Owned Roads',
+            itemId: '6737facb914d48a49b4635f91ccbfb6a',
+            url: 'https://services3.arcgis.com/tNPgIZWOB0Efvm0g/arcgis/rest/services/County_Owned_Roads/FeatureServer',
+            layerId: 0,
+            enabledByDefault: false,
+            popupEnabled: true,
+            vectorDerivedCoordinates: false,
+            outFields: '*'
+        },
+        {
+            id: 'all-public-roads',
+            name: 'All Public Roads',
+            itemId: '54c7fe8d12554babac9788f998a6818f',
+            url: 'https://services3.arcgis.com/tNPgIZWOB0Efvm0g/arcgis/rest/services/All_Public_Roads_Public_View/FeatureServer',
+            layerId: 0,
+            enabledByDefault: false,
+            popupEnabled: true,
+            vectorDerivedCoordinates: false,
+            outFields: '*'
+        }
+    ]
+};
+
 // Not apart of config, don't touch!
 window.REVIEWER_SORT_ORDER = REVIEWER_SORT_ORDER;
 window.DEFAULT_EMAIL_DOMAIN = DEFAULT_EMAIL_DOMAIN;

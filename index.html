@@ -102,6 +102,25 @@
                 </div>
             </div>
 
+            <!-- BOTTOM-RIGHT GIS LAYERS CONTROL -->
+            <div id="agolLayerControl" class="fixed bottom-4 right-[356px] z-[10000] hidden select-none">
+                <button id="agolLayerToggleBtn" type="button" title="GIS Layers"
+                    class="w-9 h-9 rounded-lg bg-[#4c5c68]/95 hover:bg-[#3d4b54] text-white border border-white/15 shadow-2xl backdrop-blur flex items-center justify-center cursor-pointer transition">
+                    <svg class="w-4 h-4 text-slate-100 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+                    </svg>
+                </button>
+
+                <div id="agolLayerPanel"
+                    class="hidden absolute bottom-11 right-0 w-72 bg-slate-900/95 backdrop-blur-md text-slate-100 rounded-xl shadow-2xl border border-slate-700 p-3 space-y-2.5 text-xs">
+                    <div class="border-b border-slate-700/80 pb-2">
+                        <span class="font-bold uppercase tracking-wider text-[11px] text-slate-200">GIS Layers</span>
+                    </div>
+
+                    <div id="agolLayerList" class="space-y-1 max-h-48 overflow-y-auto"></div>
+                </div>
+            </div>
+
             <div class="absolute top-4 right-4 z-40 bg-[#4c5c68]/90 backdrop-blur text-white rounded-lg shadow-2xl p-1 flex space-x-1 border border-white/10 hidden" id="zoomControls">
                 <button id="zoomIn" class="px-3 py-1 bg-black/20 hover:bg-black/30 rounded font-bold cursor-pointer">+</button>
                 <button id="zoomOut" class="px-3 py-1 bg-black/20 hover:bg-black/30 rounded font-bold cursor-pointer">-</button>
@@ -193,6 +212,11 @@
     <script src="javascript/mapViewer.js"></script>
     <script src="javascript/mapDirectory.js"></script>
     <script src="javascript/drawingTools.js"></script>
+    <script src="javascript/agolGeoEngine.js"></script>
+    <script src="javascript/agolVectorSnapEngine.js"></script>
+    <script src="javascript/agolPopupManager.js"></script>
+    <script src="javascript/agolBasemapManager.js"></script>
     <script src="javascript/auth.js"></script>
+    <script src="https://js.arcgis.com/4.31/"></script>
 </body>
 </html>

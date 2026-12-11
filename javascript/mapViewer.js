@@ -189,6 +189,17 @@ if (zoomControls) {
 if (mapViewport && !mapViewport._wheelFilterBound) {
     mapViewport._wheelFilterBound = true;
     mapViewport.addEventListener('wheel', (e) => {
+        // Use composedPath() so wheel events inside the Arcade Shadow DOM can scroll natively
+        const inPopupOrControl = e.composedPath().some(node =>
+            node instanceof Element && (
+                node.id === 'agolDockedPopup' ||
+                node.id === 'agolLayerControl' ||
+                node.classList?.contains('agol-light-popup') ||
+                node.classList?.contains('leaflet-popup')
+            )
+        );
+        if (inPopupOrControl) return;
+
         if (!leafletMap || !currentMapBounds) return;
         const containerPoint = leafletMap.mouseEventToContainerPoint(e);
         const latLng = leafletMap.containerPointToLatLng(containerPoint);
@@ -464,8 +475,13 @@ async function loadActiveMap(mapObj) {
         svgOverlayLayer = null;
     }
 
+    if (window.AgolBasemapManager) {
+    window.AgolBasemapManager.onMapUnloaded();
+    }
+
     try {
-        const pdf = await pdfjsLib.getDocument(rawUrl).promise;
+        const pdfArrayBuffer = await (await fetch(rawUrl)).arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: pdfArrayBuffer.slice(0) }).promise;
         const hasSecondPage = pdf.numPages >= 2;
 
         currentPage1 = await pdf.getPage(1);
@@ -566,6 +582,13 @@ async function loadActiveMap(mapObj) {
         initialCenterPoint = leafletMap.getCenter();
         leafletMap.setMinZoom(initialFitZoom);
 
+        if (window.AgolBasemapManager) {
+            window.AgolBasemapManager.onMapLoaded({
+                map: leafletMap,
+                sheet1Bounds,
+                pdfArrayBuffer
+            });
+        }
         // -------------------------------------------------------------
         // VELOCITY-AWARE MAP LISTENERS
         // -------------------------------------------------------------

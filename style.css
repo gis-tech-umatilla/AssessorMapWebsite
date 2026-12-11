@@ -225,3 +225,21 @@
     display: flex !important;
     align-items: center;
 }
+
+#agolDockedPopup .esri-widget,
+    .agol-light-popup .esri-widget {
+        font-family: "Avenir Next", Arial, sans-serif;
+        font-size: 14px;
+        color: #151515;
+        background: transparent;
+    }
+
+    #agolDockedPopup .esri-feature__content-element,
+    .agol-light-popup .esri-feature__content-element {
+        margin-bottom: 8px;
+    }
+
+    #agolDockedPopup .esri-feature__content-element:last-child,
+    .agol-light-popup .esri-feature__content-element:last-child {
+        margin-bottom: 0;
+    }

@@ -41,7 +41,6 @@
     let insetSelectionBounds = null;
     let insetMinZoom = -12;
     let isInsetFocused = false;
-    let insetFocusBadgeEl = null;
     let insetResetBtnEl = null;
 
     // Inset Vector Patch Rendering State
@@ -93,22 +92,6 @@
             insetWrapperEl.appendChild(insetContainerEl);
         }
 
-        insetFocusBadgeEl = elements.insetFocusBadge || document.getElementById('insetFocusBadge');
-        if (!insetFocusBadgeEl) {
-            const headerRow = elements.insetPreviewCard.querySelector('.border-b');
-            const titleSpan = headerRow?.querySelector('span');
-            if (headerRow && titleSpan) {
-                const titleGroup = document.createElement('div');
-                titleGroup.className = 'flex items-center space-x-1.5 min-w-0';
-                titleSpan.parentNode.insertBefore(titleGroup, titleSpan);
-                titleGroup.appendChild(titleSpan);
-
-                insetFocusBadgeEl = document.createElement('span');
-                insetFocusBadgeEl.id = 'insetFocusBadge';
-                titleGroup.appendChild(insetFocusBadgeEl);
-            }
-        }
-
         if (elements.insetZoomOutBtn) {
             elements.insetZoomOutBtn.disabled = false;
             elements.insetZoomOutBtn.className = 'px-1.5 py-0.5 bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-[10px] font-bold rounded cursor-pointer transition';
@@ -126,31 +109,10 @@
         }
 
         bindInsetInteractionEvents();
-        updateFocusVisuals(false);
-    }
-
-    function updateFocusVisuals(focused) {
-        if (focused) {
-            elements.insetPreviewCard?.classList.add('ring-2', 'ring-[#8AFF47]');
-            insetWrapperEl?.classList.add('inset-focused');
-            if (insetFocusBadgeEl) {
-                insetFocusBadgeEl.innerText = 'Active';
-                insetFocusBadgeEl.className = 'text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#8AFF47]/20 text-[#8AFF47] shrink-0';
-            }
-        } else {
-            elements.insetPreviewCard?.classList.remove('ring-2', 'ring-[#8AFF47]');
-            insetWrapperEl?.classList.remove('inset-focused');
-            if (insetFocusBadgeEl) {
-                insetFocusBadgeEl.innerText = 'Click to pan/zoom';
-                insetFocusBadgeEl.className = 'text-[9px] font-semibold px-1.5 py-0.5 rounded bg-black/30 text-slate-400 shrink-0';
-            }
-        }
     }
 
     function setInsetFocus(focused) {
         isInsetFocused = focused;
-        updateFocusVisuals(focused);
-
         if (!insetMap) return;
 
         if (focused) {

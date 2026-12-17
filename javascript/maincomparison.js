@@ -57,6 +57,8 @@
     const zoomControls = document.getElementById('zoomControls');
     const customSelectBtn = document.getElementById('customSelectBtn');
     const customSelectMenu = document.getElementById('customSelectMenu');
+    const customSelectBtnOld = document.getElementById('customSelectBtnOld');
+    const customSelectMenuOld = document.getElementById('customSelectMenuOld');
     const areaConfirmModal = document.getElementById('areaConfirmModal');
     const toggleFullViewBtn = document.getElementById('toggleFullViewBtn');
     const fullViewStatusText = document.getElementById('fullViewStatusText');
@@ -74,7 +76,6 @@
         insetPreviewCard: document.getElementById('insetPreviewCard'),
         insetCanvasWrapper: document.getElementById('insetCanvasWrapper'),
         insetLeafletMap: document.getElementById('insetLeafletMap'),
-        insetFocusBadge: document.getElementById('insetFocusBadge'),
         insetZoomInBtn: document.getElementById('insetZoomInBtn'),
         insetZoomOutBtn: document.getElementById('insetZoomOutBtn'),
         insetZoomResetBtn: document.getElementById('insetZoomResetBtn')
@@ -134,7 +135,7 @@
     // OBJECT URL MEMORY CLEANUP HELPERS
     // ========================================================
     function revokeCalibOverlayUrl() {
-        if (activeCalibImgUrl && activeCalibImgUrl !== activeNewBlobUrl) {
+        if (activeCalibImgUrl && activeCalibImgUrl !== activeNewBlobUrl && activeCalibImgUrl !== activeOldBlobUrl) {
             URL.revokeObjectURL(activeCalibImgUrl);
         }
         activeCalibImgUrl = null;
@@ -158,27 +159,53 @@
         populateMapDropdown(e.detail.prefix);
     });
 
-    if (customSelectBtn && customSelectMenu) {
-        customSelectBtn.onclick = (e) => {
-            e.stopPropagation();
-            customSelectMenu.classList.toggle('hidden');
-        };
+    function wireDropdownToggle(btnEl, menuEl, otherMenuEl) {
+        if (!btnEl || !menuEl) return;
 
-        window.addEventListener('click', (e) => {
-            if (!customSelectMenu.contains(e.target) && e.target !== customSelectBtn) {
-                customSelectMenu.classList.add('hidden');
-            }
-        });
+        btnEl.onclick = (e) => {
+            e.stopPropagation();
+            if (otherMenuEl) otherMenuEl.classList.add('hidden');
+            menuEl.classList.toggle('hidden');
+        };
     }
 
-    async function populateMapDropdown(currentUserPrefix) {
-        if (!customSelectMenu) return;
+    wireDropdownToggle(customSelectBtn, customSelectMenu, customSelectMenuOld);
+    wireDropdownToggle(customSelectBtnOld, customSelectMenuOld, customSelectMenu);
 
-        const { tree } = await window.MapService.getOrganizedDirectory(currentUserPrefix);
+    window.addEventListener('click', (e) => {
+        if (customSelectMenu && !customSelectMenu.contains(e.target) && e.target !== customSelectBtn) {
+            customSelectMenu.classList.add('hidden');
+        }
+        if (customSelectMenuOld && !customSelectMenuOld.contains(e.target) && e.target !== customSelectBtnOld) {
+            customSelectMenuOld.classList.add('hidden');
+        }
+    });
 
-        customSelectMenu.innerHTML = '';
-        if (tree.length === 0) {
-            customSelectMenu.innerHTML = `<p class="text-xs text-slate-400 italic p-3">No ${getMapTerm(true).toLowerCase()} available.</p>`;
+    function applyMapChoiceLock(prefix, mode) {
+        const isOld = prefix === 'Old';
+        const divider = document.getElementById(isOld ? 'dividerOrOld' : 'dividerOr');
+        const containerSelect = document.getElementById(isOld ? 'containerSelectOld' : 'containerSelectNew');
+        const containerUpload = document.getElementById(isOld ? 'containerUploadOld' : 'containerUploadNew');
+
+        if (mode === 'dropdown') {
+            divider?.classList.add('hidden');
+            containerUpload?.classList.add('hidden');
+        } else if (mode === 'upload') {
+            divider?.classList.add('hidden');
+            containerSelect?.classList.add('hidden');
+        } else {
+            divider?.classList.remove('hidden');
+            containerSelect?.classList.remove('hidden');
+            containerUpload?.classList.remove('hidden');
+        }
+    }
+
+    function renderMapDropdownMenu(menuEl, tree, onSelectItem) {
+        if (!menuEl) return;
+
+        menuEl.innerHTML = '';
+        if (!tree || tree.length === 0) {
+            menuEl.innerHTML = `<p class="text-xs text-slate-400 italic p-3">No ${getMapTerm(true).toLowerCase()} available.</p>`;
             return;
         }
 
@@ -241,23 +268,9 @@
                     itemBtn.appendChild(labelSpan);
                     itemBtn.appendChild(badgeWrapper);
 
-                    itemBtn.onclick = async (e) => {
+                    itemBtn.onclick = (e) => {
                         e.stopPropagation();
-                        customSelectMenu.classList.add('hidden');
-
-                        const labelElem = document.getElementById('customSelectLabel');
-                        if (labelElem) {
-                            labelElem.innerText = baseName;
-                            labelElem.className = "truncate text-white font-bold";
-                        }
-
-                        applyNewMapChoiceLock('dropdown');
-                        document.getElementById('uploadNewMap').value = '';
-                        document.getElementById('lblNewMap').innerText = 'Upload';
-                        if (activeNewBlobUrl) { URL.revokeObjectURL(activeNewBlobUrl); activeNewBlobUrl = null; }
-                        activeNewFileObj = null;
-
-                        loadCalibrationMap(m.file_url, baseName, 'New');
+                        onSelectItem(m, baseName);
                     };
 
                     mapsWrapper.appendChild(itemBtn);
@@ -268,26 +281,52 @@
             });
 
             creatorCard.appendChild(creatorBody);
-            customSelectMenu.appendChild(creatorCard);
+            menuEl.appendChild(creatorCard);
         });
     }
 
-    function applyNewMapChoiceLock(mode) {
-        const divider = document.getElementById('dividerOr');
-        const containerSelect = document.getElementById('containerSelectNew');
-        const containerUpload = document.getElementById('containerUploadNew');
+    async function populateMapDropdown(currentUserPrefix) {
+        const { tree } = await window.MapService.getOrganizedDirectory(currentUserPrefix);
 
-        if (mode === 'dropdown') {
-            divider?.classList.add('hidden');
-            containerUpload?.classList.add('hidden');
-        } else if (mode === 'upload') {
-            divider?.classList.add('hidden');
-            containerSelect?.classList.add('hidden');
-        } else {
-            divider?.classList.remove('hidden');
-            containerSelect?.classList.remove('hidden');
-            containerUpload?.classList.remove('hidden');
-        }
+        renderMapDropdownMenu(customSelectMenu, tree, (m, baseName) => {
+            customSelectMenu?.classList.add('hidden');
+
+            const labelElem = document.getElementById('customSelectLabel');
+            if (labelElem) {
+                labelElem.innerText = baseName;
+                labelElem.className = "truncate text-white font-bold";
+            }
+
+            applyMapChoiceLock('New', 'dropdown');
+            const uploadInput = document.getElementById('uploadNewMap');
+            const uploadLabel = document.getElementById('lblNewMap');
+            if (uploadInput) uploadInput.value = '';
+            if (uploadLabel) uploadLabel.innerText = 'Upload PDF or TIFF';
+            if (activeNewBlobUrl) { URL.revokeObjectURL(activeNewBlobUrl); activeNewBlobUrl = null; }
+            activeNewFileObj = null;
+
+            loadCalibrationMap(m.file_url, baseName, 'New');
+        });
+
+        renderMapDropdownMenu(customSelectMenuOld, tree, (m, baseName) => {
+            customSelectMenuOld?.classList.add('hidden');
+
+            const labelElem = document.getElementById('customSelectLabelOld');
+            if (labelElem) {
+                labelElem.innerText = baseName;
+                labelElem.className = "truncate text-white font-bold";
+            }
+
+            applyMapChoiceLock('Old', 'dropdown');
+            const uploadInput = document.getElementById('uploadOldMap');
+            const uploadLabel = document.getElementById('lblOldMap');
+            if (uploadInput) uploadInput.value = '';
+            if (uploadLabel) uploadLabel.innerText = 'Upload PDF or TIFF';
+            if (activeOldBlobUrl) { URL.revokeObjectURL(activeOldBlobUrl); activeOldBlobUrl = null; }
+            activeOldFileObj = null;
+
+            loadCalibrationMap(m.file_url, baseName, 'Old');
+        });
     }
 
     // ========================================================
@@ -367,6 +406,7 @@
         placeholderText.innerHTML = "<p class='text-[#1985a1] font-semibold animate-pulse'>Rendering Map Sheet...</p>";
         placeholderText.classList.remove('hidden');
         placeholderText.style.display = 'block';
+        
 
         try {
             const pageNum = (tabType === 'New') ? activeNewPageNum : activeOldPageNum;
@@ -399,6 +439,10 @@
                 );
                 document.getElementById('instructionNewMap')?.classList.remove('hidden');
             } else {
+                if (activeOldBlobUrl && activeOldBlobUrl !== res.imgUrl) {
+                    URL.revokeObjectURL(activeOldBlobUrl);
+                }
+                activeOldBlobUrl = res.imgUrl;
                 pdfImageOld = res.imgData;
                 pdfPageOld = res.page || null;
                 tiffHighResOld = tiffHighRes;
@@ -459,7 +503,11 @@
             }
 
             window.CalibrationManager.setPrimaryMap(map, currentMapBounds, initialCalibZoom);
-            updateHeaderTitle(baseName);
+            if (tabType === 'New') {
+                updateHeaderTitle(baseName);
+            } else {
+                updateInsetMapName(activeNewMapName);
+            }
             document.getElementById('resetSetupBtnCalib')?.classList.remove('hidden');
 
             window.CalibrationManager.clearTempPreview();
@@ -499,9 +547,9 @@
             document.getElementById('phaseOldMap').classList.remove('hidden');
             window.CalibrationManager.renderNewMapInsetThumbnail();
 
-            const oldSource = activeOldFileObj || activeOldBlobUrl;
+            const oldSource = activeOldFileObj || activeOldMapSource || activeOldBlobUrl;
             if (oldSource) {
-                const baseName = getCleanFileName(oldSource);
+                const baseName = activeOldMapName || (typeof oldSource === 'string' ? 'Database Map' : getCleanFileName(oldSource));
                 loadCalibrationMap(oldSource, baseName, 'Old');
             } else {
                 window.ComparisonTools.clearCalibrationPatchContext();
@@ -525,9 +573,11 @@
                 zoomControls.style.display = 'none';
 
                 placeholderText.innerHTML = `
-                    <p class="text-lg font-bold opacity-80 text-[#4c5c68]">New ${getMapTerm()} Selection Confirmed</p>
-                    <p class="text-sm text-slate-500 font-medium">Please Upload an Old ${getMapTerm()} from the Left Sidebar to Continue</p>
+                    <p class="text-lg font-bold opacity-80 text-[#4c5c68]">First Map Selection Confirmed</p>
+                    <p class="text-sm text-slate-500 font-medium">Select or Upload a Second Map from the Left Sidebar to Continue</p>
                 `;
+                updateHeaderTitle(activeNewMapName);
+                updateInsetMapName(activeNewMapName);
                 placeholderText.classList.remove('hidden');
                 placeholderText.style.display = 'block';
             }
@@ -757,7 +807,7 @@
     document.getElementById('uploadNewMap')?.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (!file) return;
-        applyNewMapChoiceLock('upload');
+        applyMapChoiceLock('New', 'upload');
         const baseName = getCleanFileName(file);
         activeNewFileObj = file;
         loadCalibrationMap(file, baseName, 'New');
@@ -766,6 +816,7 @@
     document.getElementById('uploadOldMap')?.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (!file) return;
+        applyMapChoiceLock('Old', 'upload');
         const baseName = getCleanFileName(file);
         activeOldFileObj = file;
         loadCalibrationMap(file, baseName, 'Old');
@@ -800,8 +851,10 @@
 
         document.getElementById('sidebarStageOverlay')?.classList.add('hidden');
         document.getElementById('sidebarStageCalib')?.classList.remove('hidden');
-        document.getElementById('phaseOldMap')?.classList.add('hidden');
-        document.getElementById('phaseNewMap')?.classList.remove('hidden');
+        document.getElementById('phaseNewMap').classList.add('hidden');
+            document.getElementById('phaseOldMap').classList.remove('hidden');
+            updateInsetMapName(activeNewMapName);
+            window.CalibrationManager.renderNewMapInsetThumbnail();
         document.getElementById('instructionOldMap')?.classList.add('hidden');
         document.getElementById('instructionNewMap')?.classList.remove('hidden');
         document.getElementById('redoDrawingsBtnCalib')?.classList.add('hidden');
@@ -828,9 +881,20 @@
         return file.name.replace(/\.[^/.]+$/, "");
     }
 
+    function updateInsetMapName(mapName = activeNewMapName) {
+        const insetElem = document.getElementById('insetMapName');
+        if (insetElem) {
+            insetElem.innerText = mapName || '';
+        }
+    }
+
     function updateHeaderTitle(mapName) {
-        const headerElem = document.getElementById('headerMapName');
-        if (headerElem) headerElem.innerText = mapName ? `- ${mapName}` : '';
+        const elems = document.querySelectorAll('#headerMapName');
+        const text = mapName ? `${mapName}` : '';
+        elems.forEach(el => {
+            el.innerText = text;
+        });
+        updateInsetMapName(activeNewMapName || mapName);
     }
 
 })();

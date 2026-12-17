@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Assessor Map Comparison Tool</title>
+    <title>Map Comparison Tool</title>
     
     <!-- External Libraries -->
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
@@ -61,7 +61,7 @@
     <header class="bg-[#4c5c68] text-white p-4 shadow-md flex justify-between items-center z-50 border-b border-white/10">
         <div class="flex items-center space-x-4">
             <img src="logo.png" alt="County Logo" class="h-8 w-auto object-contain">
-            <h1 class="text-xl font-bold tracking-tight"><span data-map-term="singular">Assessor Map</span> Comparison Tool</h1>
+            <h1 class="text-xl font-bold tracking-tight">Map Comparison Tool</h1>
             <a href="index.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">QA Tool</a>
         </div>
         <div class="flex items-center space-x-4">
@@ -81,19 +81,18 @@
                 <div class="space-y-4">
                     <div class="border-b border-black/20 pb-2 flex flex-col">
                         <h2 class="font-semibold text-slate-200 text-sm tracking-wider uppercase flex items-center gap-1.5">
-                            <span>ALIGNMENT SETUP</span>
-                            <span id="headerMapName" class="text-slate-200 font-semibold text-lg truncate max-w-[190px]"></span>
+                            <span class="text-sm">ALIGNMENT SETUP</span>
                         </h2>
                     </div>
 
-                    <!-- PHASE 1: NEW MAP SETUP -->
+                    <!-- PHASE 1: FIRST MAP SETUP -->
                     <div id="phaseNewMap" class="space-y-3">
-                        <span class="text-xs font-bold text-[#8AFF47] uppercase tracking-wider block">NEW MAP</span>
+                        <span class="text-xs font-bold text-[#8AFF47] uppercase tracking-wider block">FIRST MAP</span>
                         
                         <div class="flex items-center space-x-2 relative" id="newMapControlsContainer">
                             <div class="flex-1 min-w-0" id="containerSelectNew">
                                 <button id="customSelectBtn" type="button" class="w-full bg-[#37434d] hover:bg-[#2f3942] text-xs text-slate-100 p-2 rounded-lg border border-white/10 outline-none flex justify-between items-center cursor-pointer transition shadow-sm">
-                                    <span id="customSelectLabel" class="truncate text-slate-300 font-medium">Select <span data-map-term="singular">Assessor Map</span>...</span>
+                                    <span id="customSelectLabel" class="truncate text-slate-300 font-medium">Select Map...</span>
                                     <span class="text-[10px] text-slate-400 ml-1">▼</span>
                                 </button>
                             </div>
@@ -102,7 +101,7 @@
 
                             <div class="flex-1 min-w-0" id="containerUploadNew">
                                 <label id="lblNewMap" for="uploadNewMap" class="w-full bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-xs font-semibold py-2 px-2 rounded border border-black/20 cursor-pointer block text-center truncate shadow-sm transition">
-                                    Upload
+                                    Upload PDF or TIFF
                                 </label>
                                 <input type="file" id="uploadNewMap" accept="application/pdf,.tif,.tiff" class="hidden"/>
                             </div>
@@ -118,18 +117,36 @@
                                 <span>DRAW BOX</span>
                             </div>
                             <p class="text-sm font-semibold text-slate-200 leading-snug">
-                                Click to draw a box around the area you want to compare on the old map.
+                                Click to draw a box around the area you want to compare on the second map.
                             </p>
                         </div>
                     </div>
 
-                    <!-- PHASE 2: OLD MAP SETUP -->
-                    <div id="phaseOldMap" class="space-y-3 hidden">
-                        <span class="text-xs font-bold text-[#FFF547] uppercase tracking-wider block">OLD MAP</span>
-                        <label id="lblOldMap" for="uploadOldMap" class="w-full bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-xs font-semibold py-2 px-3 rounded border border-black/20 cursor-pointer block text-center truncate shadow-sm transition">
-                            Upload PDF or TIFF
-                        </label>
-                        <input type="file" id="uploadOldMap" accept="application/pdf,.tif,.tiff" class="hidden"/>
+                    <!-- PHASE 2: SECOND MAP SETUP -->
+                    <div id="phaseOldMap" class="space-y-3 relative hidden">
+                        <span class="text-xs font-bold text-[#FFF547] uppercase tracking-wider block">SECOND MAP</span>
+
+                        <div class="flex items-center space-x-2 relative z-30" id="oldMapControlsContainer">
+                            <div class="flex-1 min-w-0" id="containerSelectOld">
+                                <button id="customSelectBtnOld" type="button" class="w-full bg-[#37434d] hover:bg-[#2f3942] text-xs text-slate-100 p-2 rounded-lg border border-white/10 outline-none flex justify-between items-center cursor-pointer transition shadow-sm">
+                                    <span id="customSelectLabelOld" class="truncate text-slate-300 font-medium">Select Map...</span>
+                                    <span class="text-[10px] text-slate-400 ml-1">▼</span>
+                                </button>
+                            </div>
+
+                            <span id="dividerOrOld" class="text-[10px] text-slate-400 font-bold uppercase shrink-0">OR</span>
+
+                            <div class="flex-1 min-w-0" id="containerUploadOld">
+                                <label id="lblOldMap" for="uploadOldMap" class="w-full bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-xs font-semibold py-2 px-2 rounded border border-black/20 cursor-pointer block text-center truncate shadow-sm transition">
+                                    Upload PDF or TIFF
+                                </label>
+                                <input type="file" id="uploadOldMap" accept="application/pdf,.tif,.tiff" class="hidden"/>
+                            </div>
+
+                            <div id="customSelectMenuOld" class="absolute left-0 right-0 top-full mt-1.5 bg-[#2d3740] border border-slate-600/60 rounded-lg shadow-2xl max-h-64 overflow-y-auto z-[999] hidden p-1.5 space-y-2">
+                                <p class="text-xs text-slate-400 italic p-2">Loading maps database...</p>
+                            </div>
+                        </div>
 
                         <div id="instructionOldMap" class="bg-black/30 p-3.5 rounded-xl border border-black/20 text-slate-100 space-y-1.5 shadow-inner hidden">
                             <div class="text-base font-black text-[#FFF547] uppercase tracking-wider flex items-center space-x-1.5">
@@ -142,18 +159,13 @@
                         </div>
 
                         <!-- INLINE INSET PREVIEW CARD WITH CLICK-TO-FOCUS LEAFLET & PATCH RENDERING -->
-                        <div id="insetPreviewCard" class="w-full bg-[#36424a] border border-slate-600/80 rounded-xl p-2.5 shadow-lg flex flex-col space-y-2 hidden mt-3 relative transition-colors duration-150">
+                        <div id="insetPreviewCard" class="w-full bg-[#36424a] border border-slate-600/80 rounded-xl p-2.5 shadow-lg flex flex-col space-y-2 hidden mt-3 z-10 relative transition-colors duration-150">
                             <div class="flex items-center justify-between border-b border-white/10 pb-1">
-                                <div class="flex items-center space-x-1.5">
-                                    <span class="text-[10px] font-bold text-[#8AFF47] uppercase tracking-wider">
-                                        NEW MAP SELECTION
-                                    </span>
-                                    <span id="insetFocusBadge" class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-black/30 text-slate-400">
-                                        Click map to pan/zoom
-                                    </span>
+                                <div class="flex items-center space-x-1.5 min-w-0">
+                                    <span id="insetMapName" class="text-xs font-bold text-[#8AFF47] uppercase tracking-wider truncate"></span>
                                 </div>
                                 <!-- STEP ZOOM & RESET CONTROLS -->
-                                <div class="flex items-center space-x-1 bg-black/40 p-0.5 rounded border border-white/10">
+                                <div class="flex items-center space-x-1 bg-black/40 p-0.5 rounded border border-white/10 shrink-0">
                                     <button id="insetZoomInBtn" type="button" title="Zoom In" class="px-1.5 py-0.5 bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-[10px] font-bold rounded cursor-pointer transition">+</button>
                                     <button id="insetZoomOutBtn" type="button" title="Zoom Out" class="px-1.5 py-0.5 bg-[#1985a1] hover:bg-[#1985a1]/80 text-white text-[10px] font-bold rounded cursor-pointer transition">-</button>
                                     <button id="insetZoomResetBtn" type="button" title="Reset Selection View" class="px-1.5 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-[9px] font-bold rounded cursor-pointer transition">↺</button>
@@ -203,14 +215,14 @@
                         <div id="panelOpacityControl" class="space-y-3 bg-black/10 p-3 rounded-lg border border-black/10 mt-1 hidden">
                             <div class="space-y-1 pt-1 border-t border-white/5">
                                 <div class="flex justify-between text-xs font-semibold">
-                                    <span class="text-[#8AFF47]">NEW MAP</span>
+                                    <span class="text-[#8AFF47]">FIRST MAP</span>
                                     <span id="valNewOpacity" class="text-[#8AFF47]">50%</span>
                                 </div>
                                 <input type="range" id="sliderNewOpacity" min="0" max="100" value="50" class="w-full accent-[#8AFF47] cursor-pointer">
                             </div>
                             <div class="space-y-1">
                                 <div class="flex justify-between text-xs font-semibold">
-                                    <span class="text-[#FFF547]">OLD MAP</span>
+                                    <span class="text-[#FFF547]">SECOND MAP</span>
                                     <span id="valOldOpacity" class="text-[#FFF547]">100%</span>
                                 </div>
                                 <input type="range" id="sliderOldOpacity" min="0" max="100" value="100" class="w-full accent-[#FFF547] cursor-pointer">
@@ -225,14 +237,14 @@
                         <div id="panelTransparencyControl" class="space-y-3 bg-black/10 p-3 rounded-lg border border-black/10 mt-1 hidden">
                             <div class="space-y-1 pt-1 border-t border-white/5">
                                 <div class="flex justify-between text-xs font-semibold">
-                                    <span class="text-[#8AFF47]">NEW MAP</span>
+                                    <span class="text-[#8AFF47]">FIRST MAP</span>
                                     <span id="valNewTransparency" class="text-[#8AFF47]">50%</span>
                                 </div>
                                 <input type="range" id="sliderNewTransparency" min="0" max="100" value="50" class="w-full accent-[#8AFF47] cursor-pointer">
                             </div>
                             <div class="space-y-1">
                                 <div class="flex justify-between text-xs font-semibold">
-                                    <span class="text-[#FFF547]">OLD MAP</span>
+                                    <span class="text-[#FFF547]">SECOND MAP</span>
                                     <span id="valOldTransparency" class="text-[#FFF547]">0%</span>
                                 </div>
                                 <input type="range" id="sliderOldTransparency" min="0" max="100" value="0" class="w-full accent-[#FFF547] cursor-pointer">
@@ -307,20 +319,19 @@
             <!-- SIDE-BY-SIDE SYNCED LEAFLET MAP CONTAINERS -->
             <div id="sideBySideContainer" class="w-full h-full flex flex-row items-center justify-center gap-4 p-4 z-20 hidden">
                 <div class="flex-1 h-full relative overflow-hidden bg-[#cad5e2] rounded-xl shadow-inner border border-white">
-                    <span class="absolute top-3 left-3 z-[1000] bg-black/60 text-[#8AFF47] text-[10px] font-bold px-2 py-1 rounded backdrop-blur">NEW MAP</span>
+                    <span class="absolute top-3 left-3 z-[1000] bg-black/60 text-[#8AFF47] text-[10px] font-bold px-2 py-1 rounded backdrop-blur">FIRST MAP</span>
                     <div id="sideMapNew" class="w-full h-full"></div>
                 </div>
 
                 <div class="flex-1 h-full relative overflow-hidden bg-[#cad5e2] rounded-xl shadow-inner border border-white">
-                    <span class="absolute top-3 left-3 z-[1000] bg-black/60 text-[#FFF547] text-[10px] font-bold px-2 py-1 rounded backdrop-blur">OLD MAP</span>
+                    <span class="absolute top-3 left-3 z-[1000] bg-black/60 text-[#FFF547] text-[10px] font-bold px-2 py-1 rounded backdrop-blur">SECOND MAP</span>
                     <div id="sideMapOld" class="w-full h-full"></div>
                 </div>
             </div>
 
             <!-- PLACEHOLDER PROMPT (BLANK SCENE) -->
             <div id="placeholderText" class="text-[#4c5c68] text-center z-10">
-                <p class="text-lg font-bold opacity-80 text-[#4c5c68]">No <span data-map-term="singular">Assessor Map</span> Selected</p>
-                <p class="text-sm text-slate-500 font-medium">Choose or Upload a New Map From The Left Sidebar</p>
+                <p class="text-lg font-bold opacity-80 text-[#4c5c68]">Select the First Map To Compare</p>
             </div>
         </div>
 

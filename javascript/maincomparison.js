@@ -12,6 +12,7 @@
     const BASE_RENDER_SCALE = 1.8;
     const MAX_PDF_BASE_DIM = 11000;
     const MAX_TIFF_BASE_DIM = 3072; // Keeps full-sheet VRAM low (~28 MB per sheet) & warping fast
+    const MAX_COMP_CANVAS_DIM = 4096; // Caps Stage 2 base composite size; zoomed views stream high-res patches
 
     // Global State
     let isFullViewMode = true; // Full View ON by default
@@ -38,7 +39,7 @@
     let svgOverlayLayer = null;
     let currentMapBounds = null;
     let initialCalibZoom = null;
-    let lockedComparisonMinZoom = null; // Preserved across Full View / Cropped View toggles
+    let lockedComparisonMinZoom = null;
 
     // Raster + PDFPageProxy / High-Res TIFF references for Stage 1 & Stage 2 patching
     let pdfImageNew = null;
@@ -103,7 +104,8 @@
         valOldTransparency: document.getElementById('valOldTransparency')
     });
 
-    // Bounded Zoom Wheel Filter (supports primaryMap and both Side-by-Side panes)
+    // Bounded Zoom Wheel Filter: blocks zooming IN over empty background outside visible map sheets,
+    // while allowing zooming OUT whenever already zoomed in past minZoom.
     if (mapViewport && !mapViewport._wheelFilterBound) {
         mapViewport._wheelFilterBound = true;
         mapViewport.addEventListener('wheel', (e) => {
@@ -113,10 +115,24 @@
             if (!activeMap || !bounds) return;
 
             let containerPoint;
+            let targetPane = 'primary';
             const sideOldEl = e.target.closest?.('#sideMapOld');
-            if (isCompStage && window.ComparisonTools.getMode() === 'sidebyside' && sideOldEl) {
-                const rect = sideOldEl.getBoundingClientRect();
-                containerPoint = L.point(e.clientX - rect.left, e.clientY - rect.top);
+            const sideNewEl = e.target.closest?.('#sideMapNew');
+
+            if (isCompStage && window.ComparisonTools.getMode() === 'sidebyside') {
+                if (sideOldEl) {
+                    const rect = sideOldEl.getBoundingClientRect();
+                    containerPoint = L.point(e.clientX - rect.left, e.clientY - rect.top);
+                    targetPane = 'old';
+                } else if (sideNewEl) {
+                    const rect = sideNewEl.getBoundingClientRect();
+                    containerPoint = L.point(e.clientX - rect.left, e.clientY - rect.top);
+                    targetPane = 'new';
+                } else {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
             } else {
                 containerPoint = activeMap.mouseEventToContainerPoint(e);
             }
@@ -124,9 +140,18 @@
             const latLng = activeMap.containerPointToLatLng(containerPoint);
             const mapBounds = L.latLngBounds(bounds);
 
-            if (!mapBounds.contains(latLng)) {
-                e.preventDefault();
-                e.stopImmediatePropagation();
+            let onVisibleSheet = mapBounds.isValid() && mapBounds.contains(latLng);
+            if (onVisibleSheet && isCompStage && isFullViewMode && window.ComparisonTools.isLatLngOnVisibleMap) {
+                onVisibleSheet = window.ComparisonTools.isLatLngOnVisibleMap(latLng, targetPane);
+            }
+
+            if (!onVisibleSheet) {
+                const isZoomingOut = e.deltaY > 0;
+                const canZoomOut = activeMap.getZoom() > activeMap.getMinZoom() + 0.01;
+                if (!(isZoomingOut && canZoomOut)) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
             }
         }, { capture: true, passive: false });
     }
@@ -180,25 +205,6 @@
             customSelectMenuOld.classList.add('hidden');
         }
     });
-
-    function applyMapChoiceLock(prefix, mode) {
-        const isOld = prefix === 'Old';
-        const divider = document.getElementById(isOld ? 'dividerOrOld' : 'dividerOr');
-        const containerSelect = document.getElementById(isOld ? 'containerSelectOld' : 'containerSelectNew');
-        const containerUpload = document.getElementById(isOld ? 'containerUploadOld' : 'containerUploadNew');
-
-        if (mode === 'dropdown') {
-            divider?.classList.add('hidden');
-            containerUpload?.classList.add('hidden');
-        } else if (mode === 'upload') {
-            divider?.classList.add('hidden');
-            containerSelect?.classList.add('hidden');
-        } else {
-            divider?.classList.remove('hidden');
-            containerSelect?.classList.remove('hidden');
-            containerUpload?.classList.remove('hidden');
-        }
-    }
 
     function renderMapDropdownMenu(menuEl, tree, onSelectItem) {
         if (!menuEl) return;
@@ -255,7 +261,7 @@
                     sortedReviewers.forEach(prefix => {
                         const badge = document.createElement('span');
                         const badgeColor = window.getUserHexColor ? window.getUserHexColor(prefix) : '#64748b';
-                        const initials = getReviewerInitials(prefix);
+                        const initials = typeof getReviewerInitials === 'function' ? getReviewerInitials(prefix) : prefix.slice(0, 2).toUpperCase();
                         const reviewerName = window.MapService.getFormattedFirstName(prefix);
 
                         badge.className = "w-5 h-5 rounded-full text-[9px] font-bold flex items-center justify-center text-white border border-black/20 shadow-xs shrink-0";
@@ -270,6 +276,12 @@
 
                     itemBtn.onclick = (e) => {
                         e.stopPropagation();
+                        menuEl.querySelectorAll('[data-selected="true"]').forEach(el => {
+                            el.dataset.selected = 'false';
+                            el.classList.remove('bg-[#1985a1]/40', 'text-white', 'font-bold');
+                        });
+                        itemBtn.dataset.selected = 'true';
+                        itemBtn.classList.add('bg-[#1985a1]/40', 'text-white', 'font-bold');
                         onSelectItem(m, baseName);
                     };
 
@@ -297,7 +309,6 @@
                 labelElem.className = "truncate text-white font-bold";
             }
 
-            applyMapChoiceLock('New', 'dropdown');
             const uploadInput = document.getElementById('uploadNewMap');
             const uploadLabel = document.getElementById('lblNewMap');
             if (uploadInput) uploadInput.value = '';
@@ -317,7 +328,6 @@
                 labelElem.className = "truncate text-white font-bold";
             }
 
-            applyMapChoiceLock('Old', 'dropdown');
             const uploadInput = document.getElementById('uploadOldMap');
             const uploadLabel = document.getElementById('lblOldMap');
             if (uploadInput) uploadInput.value = '';
@@ -406,7 +416,6 @@
         placeholderText.innerHTML = "<p class='text-[#1985a1] font-semibold animate-pulse'>Rendering Map Sheet...</p>";
         placeholderText.classList.remove('hidden');
         placeholderText.style.display = 'block';
-        
 
         try {
             const pageNum = (tabType === 'New') ? activeNewPageNum : activeOldPageNum;
@@ -461,6 +470,7 @@
             zoomControls.style.display = 'flex';
 
             const map = getOrCreatePrimaryMap();
+            map.setMaxBounds(null);
             currentMapBounds = [[0, 0], [res.h, res.w]];
 
             if (calibOverlay) map.removeLayer(calibOverlay);
@@ -545,6 +555,7 @@
         if (pointsNew.length === 4 && pointsOld.length < 4) {
             document.getElementById('phaseNewMap').classList.add('hidden');
             document.getElementById('phaseOldMap').classList.remove('hidden');
+            updateInsetMapName(activeNewMapName);
             window.CalibrationManager.renderNewMapInsetThumbnail();
 
             const oldSource = activeOldFileObj || activeOldMapSource || activeOldBlobUrl;
@@ -646,50 +657,117 @@
         let offsetX = 0;
         let offsetY = 0;
 
-        const cOld = document.createElement('canvas');
-        const cNew = document.createElement('canvas');
-        const ctxOld = cOld.getContext('2d');
-        const ctxNew = cNew.getContext('2d');
-
         if (isFullViewMode) {
-            cropW = dimOld.w;
-            cropH = dimOld.h;
-            cOld.width = cropW;  cOld.height = cropH;
-            cNew.width = cropW;  cNew.height = cropH;
+            // Map all 4 corners of New Map into Old Map space using M_old_to_new^-1
+            // so the full extent of both maps is preserved without clipping either sheet.
+            const [m00, m01, m02, m10, m11, m12] = M_old_to_new;
+            const det = m00 * m11 - m01 * m10;
 
-            ctxOld.putImageData(pdfImageOld, 0, 0);
+            let minX = 0;
+            let minY = 0;
+            let maxX = dimOld.w;
+            let maxY = dimOld.h;
 
-            window.MapWarpMath.warpImageMatrix(
-                ctxNew, pdfImageNew, dimNew.w, dimNew.h,
-                M_old_to_new, cropW, cropH, 0, 0
-            );
+            if (Math.abs(det) > 1e-12) {
+                const inv00 =  m11 / det;
+                const inv01 = -m01 / det;
+                const inv10 = -m10 / det;
+                const inv11 =  m00 / det;
+
+                const newCorners = [
+                    { x: 0,        y: 0 },
+                    { x: dimNew.w, y: 0 },
+                    { x: dimNew.w, y: dimNew.h },
+                    { x: 0,        y: dimNew.h }
+                ];
+
+                newCorners.forEach(pt => {
+                    const dx = pt.x - m02;
+                    const dy = pt.y - m12;
+                    const ox = inv00 * dx + inv01 * dy;
+                    const oy = inv10 * dx + inv11 * dy;
+                    if (Number.isFinite(ox) && Number.isFinite(oy)) {
+                        minX = Math.min(minX, ox);
+                        minY = Math.min(minY, oy);
+                        maxX = Math.max(maxX, ox);
+                        maxY = Math.max(maxY, oy);
+                    }
+                });
+            }
+
+            offsetX = Math.floor(minX);
+            offsetY = Math.floor(minY);
+            cropW = Math.max(1, Math.ceil(maxX) - offsetX);
+            cropH = Math.max(1, Math.ceil(maxY) - offsetY);
         } else {
             const xs = pOldPx.map(p => p.x);
             const ys = pOldPx.map(p => p.y);
             offsetX = Math.floor(Math.min(...xs));
             offsetY = Math.floor(Math.min(...ys));
-            cropW = Math.ceil(Math.max(...xs)) - offsetX;
-            cropH = Math.ceil(Math.max(...ys)) - offsetY;
+            cropW = Math.max(1, Math.ceil(Math.max(...xs)) - offsetX);
+            cropH = Math.max(1, Math.ceil(Math.max(...ys)) - offsetY);
+        }
 
-            cOld.width = cropW;  cOld.height = cropH;
-            cNew.width = cropW;  cNew.height = cropH;
+        // Cap base composite bitmap dimensions so huge full-view unions remain fast and
+        // well below browser canvas limits; zoomed views stream full-DPI patches on demand.
+        const canvasScale = Math.min(1.0, MAX_COMP_CANVAS_DIM / Math.max(cropW, cropH));
+        const canvasW = Math.max(1, Math.round(cropW * canvasScale));
+        const canvasH = Math.max(1, Math.round(cropH * canvasScale));
 
+        const cOld = document.createElement('canvas');
+        const cNew = document.createElement('canvas');
+        cOld.width = canvasW;  cOld.height = canvasH;
+        cNew.width = canvasW;  cNew.height = canvasH;
+        const ctxOld = cOld.getContext('2d');
+        const ctxNew = cNew.getContext('2d');
+
+        if (canvasScale === 1.0) {
             ctxOld.putImageData(pdfImageOld, -offsetX, -offsetY);
-
             window.MapWarpMath.warpImageMatrix(
                 ctxNew, pdfImageNew, dimNew.w, dimNew.h,
-                M_old_to_new, cropW, cropH, offsetX, offsetY
+                M_old_to_new, canvasW, canvasH, offsetX, offsetY
+            );
+        } else {
+            const tmpOld = document.createElement('canvas');
+            tmpOld.width = dimOld.w;
+            tmpOld.height = dimOld.h;
+            tmpOld.getContext('2d').putImageData(pdfImageOld, 0, 0);
+
+            ctxOld.imageSmoothingEnabled = true;
+            ctxOld.imageSmoothingQuality = 'high';
+            ctxOld.drawImage(
+                tmpOld,
+                -offsetX * canvasScale,
+                -offsetY * canvasScale,
+                dimOld.w * canvasScale,
+                dimOld.h * canvasScale
+            );
+
+            const [m00, m01, m02, m10, m11, m12] = M_old_to_new;
+            const M_scaled = [
+                m00 / canvasScale,
+                m01 / canvasScale,
+                m00 * offsetX + m01 * offsetY + m02,
+                m10 / canvasScale,
+                m11 / canvasScale,
+                m10 * offsetX + m11 * offsetY + m12,
+                0, 0, 1
+            ];
+            window.MapWarpMath.warpImageMatrix(
+                ctxNew, pdfImageNew, dimNew.w, dimNew.h,
+                M_scaled, canvasW, canvasH, 0, 0
             );
         }
 
-        // Fast JPEG encoding for large capped base bitmaps keeps memory & encode latency low;
-        // zoomed views stream crisp high-res patches on demand.
-        const useFastOldJpeg = (cropW * cropH) > 2500000;
+        // Always encode cOld as PNG in Full View so areas outside dimOld stay transparent
+        // (matching the background instead of turning opaque black).
+        const useFastOldJpeg = !isFullViewMode && ((canvasW * canvasH) > 2500000);
         const oldMime = useFastOldJpeg ? 'image/jpeg' : 'image/png';
         const oldQuality = useFastOldJpeg ? 0.88 : undefined;
 
         cOld.toBlob(blobOld => {
             cNew.toBlob(blobNew => {
+                if (!blobOld || !blobNew) return;
                 revokeComparisonBaseUrls();
 
                 const urlOld = URL.createObjectURL(blobOld);
@@ -699,28 +777,20 @@
 
                 const compBounds = [[0, 0], [cropH, cropW]];
                 const fullOldBounds = [[0, 0], [dimOld.h, dimOld.w]];
-                const fullNewBounds = [[0, 0], [dimNew.h, dimNew.w]];
 
                 const map = getOrCreatePrimaryMap();
+                map.setMaxBounds(null);
                 const isPrimaryVisible = primaryMapEl && primaryMapEl.clientWidth > 0;
 
                 if (isPrimaryVisible) {
                     map.invalidateSize();
                     map.setMinZoom(-20);
 
-                    if (lockedComparisonMinZoom === null) {
-                        const zoomFitNew = map.getBoundsZoom(fullNewBounds, false, [10, 10]);
-                        const zoomFitOld = map.getBoundsZoom(fullOldBounds, false, [10, 10]);
-                        const zoomFitComp = map.getBoundsZoom(compBounds, false, [10, 10]);
-                        lockedComparisonMinZoom = Math.min(zoomFitNew, zoomFitOld, zoomFitComp);
-                    }
+                    lockedComparisonMinZoom = map.getBoundsZoom(compBounds, false, [10, 10]);
                     map.setMinZoom(lockedComparisonMinZoom);
                     map.fitBounds(compBounds, { padding: [10, 10], animate: false });
                 } else {
-                    const activeSideMap = window.ComparisonTools.getActiveLeaflet();
-                    if (activeSideMap) {
-                        activeSideMap.fitBounds(compBounds, { padding: [10, 10], animate: false });
-                    }
+                    lockedComparisonMinZoom = null;
                 }
 
                 window.ComparisonTools.startComparison({
@@ -740,7 +810,8 @@
                         matrix: M_old_to_new,
                         offsetX,
                         offsetY,
-                        cropH
+                        cropH,
+                        baseCanvasW: canvasW
                     }
                 });
             }, 'image/png');
@@ -751,6 +822,8 @@
     if (toggleFullViewBtn) {
         toggleFullViewBtn.onclick = () => {
             isFullViewMode = !isFullViewMode;
+            lockedComparisonMinZoom = null;
+
             if (isFullViewMode) {
                 fullViewStatusText.innerText = 'ON';
                 fullViewStatusText.className = 'text-[#8AFF47] font-bold uppercase';
@@ -803,11 +876,27 @@
         };
     }
 
+    function resetDropdownSelection(prefix) {
+        const isOld = prefix === 'Old';
+        const labelElem = document.getElementById(isOld ? 'customSelectLabelOld' : 'customSelectLabel');
+        const menuEl = isOld ? customSelectMenuOld : customSelectMenu;
+
+        if (labelElem) {
+            labelElem.innerText = 'Select Map...';
+            labelElem.className = 'truncate text-slate-300 font-medium';
+        }
+
+        menuEl?.querySelectorAll('[data-selected="true"]').forEach(item => {
+            item.dataset.selected = 'false';
+            item.classList.remove('bg-[#1985a1]/40', 'text-white', 'font-bold');
+        });
+    }
+
     // Upload Handlers
     document.getElementById('uploadNewMap')?.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (!file) return;
-        applyMapChoiceLock('New', 'upload');
+        resetDropdownSelection('New');
         const baseName = getCleanFileName(file);
         activeNewFileObj = file;
         loadCalibrationMap(file, baseName, 'New');
@@ -816,7 +905,7 @@
     document.getElementById('uploadOldMap')?.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (!file) return;
-        applyMapChoiceLock('Old', 'upload');
+        resetDropdownSelection('Old');
         const baseName = getCleanFileName(file);
         activeOldFileObj = file;
         loadCalibrationMap(file, baseName, 'Old');
@@ -851,10 +940,8 @@
 
         document.getElementById('sidebarStageOverlay')?.classList.add('hidden');
         document.getElementById('sidebarStageCalib')?.classList.remove('hidden');
-        document.getElementById('phaseNewMap').classList.add('hidden');
-            document.getElementById('phaseOldMap').classList.remove('hidden');
-            updateInsetMapName(activeNewMapName);
-            window.CalibrationManager.renderNewMapInsetThumbnail();
+        document.getElementById('phaseOldMap')?.classList.add('hidden');
+        document.getElementById('phaseNewMap')?.classList.remove('hidden');
         document.getElementById('instructionOldMap')?.classList.add('hidden');
         document.getElementById('instructionNewMap')?.classList.remove('hidden');
         document.getElementById('redoDrawingsBtnCalib')?.classList.add('hidden');

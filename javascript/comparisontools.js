@@ -51,8 +51,9 @@
     let patchSideNewUrl = null;
 
     let activePatchBounds = null;
-    let activePatchCoords = null; // { south, west, north, east }
-    let activePatchTarget = null; // 'calib' | 'primary' | 'sidebyside'
+    let activeOldPatchCoords = null; // { south, west, north, east } clamped to dimOld
+    let activeNewPatchCoords = null; // { south, west, north, east } full viewport patch
+    let activePatchTarget = null;    // 'calib' | 'primary' | 'sidebyside'
     let lastPatchZoom = null;
 
     let patchDebounceTimer = null;
@@ -136,6 +137,33 @@
     }
 
     // ========================================================
+    // VISIBLE SHEET HIT-TEST (PREVENTS ZOOMING INTO EMPTY VOID)
+    // ========================================================
+    function isLatLngOnVisibleMap(latLng, targetPane = 'primary') {
+        if (!compPatchContext || !compBounds || !latLng) return true;
+
+        const { dimOld, dimNew, matrix, offsetX, offsetY, cropH } = compPatchContext;
+        const ox = offsetX + latLng.lng;
+        const oy = offsetY + (cropH - latLng.lat);
+
+        const onOld = (ox >= 0 && ox <= dimOld.w && oy >= 0 && oy <= dimOld.h);
+        const nx = matrix[0] * ox + matrix[1] * oy + matrix[2];
+        const ny = matrix[3] * ox + matrix[4] * oy + matrix[5];
+        const onNew = (nx >= 0 && nx <= dimNew.w && ny >= 0 && ny <= dimNew.h);
+
+        if (activeComparisonMode === 'sidebyside') {
+            return targetPane === 'old' ? onOld : onNew;
+        }
+
+        if (activeComparisonMode === 'swipe') {
+            const splitLng = (sliderMapPercentX / 100) * compBounds[1][1];
+            return latLng.lng <= splitLng ? (onNew || onOld) : onOld;
+        }
+
+        return onOld || onNew;
+    }
+
+    // ========================================================
     // LAYER OPACITY & CLIP-PATH SYNCHRONIZATION
     // ========================================================
     function getModeOpacities() {
@@ -154,10 +182,10 @@
         return { oldOp: 1.0, newOp: 1.0 };
     }
 
-    function buildBaseClipPath(outerRightPct, cutHole) {
+    function buildBaseClipPath(outerRightPct, cutHole, holeCoords) {
         const right = Math.max(0, Math.min(100, outerRightPct));
 
-        if (!cutHole || !activePatchCoords || !compBounds) {
+        if (!cutHole || !holeCoords || !compBounds) {
             return right >= 100
                 ? 'none'
                 : `polygon(0% 0%, ${right}% 0%, ${right}% 100%, 0% 100%)`;
@@ -166,10 +194,10 @@
         const cropH = compBounds[1][0];
         const cropW = compBounds[1][1];
 
-        const hL = Math.max(0, Math.min(right, (activePatchCoords.west / cropW) * 100));
-        const hR = Math.max(0, Math.min(right, (activePatchCoords.east / cropW) * 100));
-        const hT = Math.max(0, Math.min(100, ((cropH - activePatchCoords.north) / cropH) * 100));
-        const hB = Math.max(0, Math.min(100, ((cropH - activePatchCoords.south) / cropH) * 100));
+        const hL = Math.max(0, Math.min(right, (holeCoords.west / cropW) * 100));
+        const hR = Math.max(0, Math.min(right, (holeCoords.east / cropW) * 100));
+        const hT = Math.max(0, Math.min(100, ((cropH - holeCoords.north) / cropH) * 100));
+        const hB = Math.max(0, Math.min(100, ((cropH - holeCoords.south) / cropH) * 100));
 
         if (hR <= hL || hB <= hT) {
             return right >= 100
@@ -214,22 +242,22 @@
         const newImg = overlayNew.getElement();
 
         if (oldImg) {
-            const needOldHole = Boolean(patchCompOld && activePatchCoords && oldOp < 0.999);
-            oldImg.style.clipPath = buildBaseClipPath(100, needOldHole);
+            const needOldHole = Boolean(patchCompOld && activeOldPatchCoords && oldOp < 0.999);
+            oldImg.style.clipPath = buildBaseClipPath(100, needOldHole, activeOldPatchCoords);
         }
 
         if (newImg) {
             const outerRight = (activeComparisonMode === 'swipe') ? sliderMapPercentX : 100;
             const needNewHole = Boolean(
                 patchCompNew &&
-                activePatchCoords &&
+                activeNewPatchCoords &&
                 (newOp < 0.999 || patchCompNewHasAlpha)
             );
-            newImg.style.clipPath = buildBaseClipPath(outerRight, needNewHole);
+            newImg.style.clipPath = buildBaseClipPath(outerRight, needNewHole, activeNewPatchCoords);
         }
 
         if (patchCompNew) {
-            applyPatchNewSwipeClip(patchCompNew, activePatchCoords);
+            applyPatchNewSwipeClip(patchCompNew, activeNewPatchCoords);
         }
     }
 
@@ -276,7 +304,7 @@
             let targetCenter = compBounds ? L.latLngBounds(compBounds).getCenter() : null;
             let targetZoom = null;
 
-            if (primaryMap && elements.primaryMapEl && elements.primaryMapEl.clientWidth > 0) {
+            if (primaryMap && elements.primaryMapEl && elements.primaryMapEl.clientWidth > 0 && previousMode !== 'sidebyside') {
                 targetCenter = primaryMap.getCenter();
                 targetZoom = primaryMap.getZoom();
             }
@@ -291,20 +319,20 @@
                     sideMapNew.invalidateSize();
                     sideMapOld.invalidateSize();
 
+                    sideMapNew.setMaxBounds(null);
+                    sideMapOld.setMaxBounds(null);
+
                     sideMapNew.setMinZoom(-20);
                     sideMapOld.setMinZoom(-20);
 
                     const sideFitZoom = sideMapNew.getBoundsZoom(compBounds, false, [10, 10]);
-                    const effectiveMinZoom = initialCompZoom != null
-                        ? Math.min(initialCompZoom, sideFitZoom)
-                        : sideFitZoom;
-
-                    sideMapNew.setMinZoom(effectiveMinZoom);
-                    sideMapOld.setMinZoom(effectiveMinZoom);
+                    sideMapNew.setMinZoom(sideFitZoom);
+                    sideMapOld.setMinZoom(sideFitZoom);
 
                     if (targetCenter && targetZoom != null && !isNaN(targetZoom)) {
-                        sideMapNew.setView(targetCenter, targetZoom, { animate: false });
-                        sideMapOld.setView(targetCenter, targetZoom, { animate: false });
+                        const clampedZoom = Math.max(sideFitZoom, targetZoom);
+                        sideMapNew.setView(targetCenter, clampedZoom, { animate: false });
+                        sideMapOld.setView(targetCenter, clampedZoom, { animate: false });
                     } else {
                         sideMapNew.fitBounds(compBounds, { padding: [10, 10], animate: false });
                         sideMapOld.fitBounds(compBounds, { padding: [10, 10], animate: false });
@@ -327,12 +355,18 @@
             elements.primaryMapEl?.classList.remove('hidden');
             if (elements.primaryMapEl) elements.primaryMapEl.style.display = 'block';
 
-            if (primaryMap) {
+            if (primaryMap && compBounds) {
                 primaryMap.invalidateSize();
+                primaryMap.setMaxBounds(null);
+
+                primaryMap.setMinZoom(-20);
+                const primaryFitZoom = primaryMap.getBoundsZoom(compBounds, false, [10, 10]);
+                initialCompZoom = primaryFitZoom;
+                primaryMap.setMinZoom(primaryFitZoom);
 
                 if (transferCenter && transferZoom != null && !isNaN(transferZoom)) {
-                    primaryMap.setView(transferCenter, transferZoom, { animate: false });
-                } else if (compBounds && primaryMap.getZoom() === 0) {
+                    primaryMap.setView(transferCenter, Math.max(primaryFitZoom, transferZoom), { animate: false });
+                } else if (primaryMap.getZoom() < primaryFitZoom) {
                     primaryMap.fitBounds(compBounds, { padding: [10, 10], animate: false });
                 }
             }
@@ -502,7 +536,8 @@
         patchSideNewUrl = null;
 
         activePatchBounds = null;
-        activePatchCoords = null;
+        activeOldPatchCoords = null;
+        activeNewPatchCoords = null;
         activePatchTarget = null;
         lastPatchZoom = null;
 
@@ -593,7 +628,6 @@
 
         if (srcW <= 0 || srcH <= 0) return null;
 
-        // Build source sub-canvas from full-resolution TIFF RGBA slice
         const srcCanvas = document.createElement('canvas');
         srcCanvas.width = srcW;
         srcCanvas.height = srcH;
@@ -605,9 +639,9 @@
         const rowBytes = srcW * 4;
 
         for (let r = 0; r < srcH; r++) {
-            const srcOffset = (srcY + r) * fullStride + srcX * 4;
-            const dstOffset = r * rowBytes;
-            dstData.set(fullData.subarray(srcOffset, srcOffset + rowBytes), dstOffset);
+            const srcOff = (srcY + r) * fullStride + srcX * 4;
+            const dstOff = r * rowBytes;
+            dstData.set(fullData.subarray(srcOff, srcOff + rowBytes), dstOff);
         }
         srcCtx.putImageData(subImgData, 0, 0);
 
@@ -787,7 +821,6 @@
         const sxOld = oldSpanW / patchW;
         const syOld = oldSpanH / patchH;
 
-        // Forward affine F: patchCanvas (cx, cy) -> baseNewSpace (nx, ny)
         const f_a = m00 * sxOld;
         const f_c = m01 * syOld;
         const f_e = m00 * oldX0 + m01 * oldY0 + m02;
@@ -799,7 +832,6 @@
         const det = f_a * f_d - f_b * f_c;
         if (Math.abs(det) < 1e-12) return null;
 
-        // Check overlap of patchCanvas corners against baseNewSpace [0..dimNew.w, 0..dimNew.h]
         const corners = [
             { nx: f_e, ny: f_f },
             { nx: f_a * patchW + f_e, ny: f_b * patchW + f_f },
@@ -816,7 +848,6 @@
             return { url: null, hasAlpha: true };
         }
 
-        // Compute bounding box in full-res TIFF coordinates to extract a tight sub-canvas
         const fullScaleX = tiffHighResNew.w / dimNew.w;
         const fullScaleY = tiffHighResNew.h / dimNew.h;
 
@@ -850,7 +881,6 @@
 
         if (taskId !== activePatchTaskId) return null;
 
-        // Inverse F^-1 maps baseNewSpace (nx, ny) -> patchCanvas (cx, cy)
         const invA =  f_d / det;
         const invB = -f_b / det;
         const invC = -f_c / det;
@@ -858,9 +888,6 @@
         const invE = (f_c * f_f - f_d * f_e) / det;
         const invF = (f_b * f_e - f_a * f_f) / det;
 
-        // Map subCanvas pixel (sx, sy) -> baseNewSpace (nx, ny) -> patchCanvas (cx, cy)
-        // nx = clipMinX / fullScaleX + sx / fullScaleX
-        // ny = clipMinY / fullScaleY + sy / fullScaleY
         const baseOffX = clipMinX / fullScaleX;
         const baseOffY = clipMinY / fullScaleY;
         const ksx = 1 / fullScaleX;
@@ -888,7 +915,6 @@
 
         if (taskId !== activePatchTaskId) return null;
 
-        // Always export warped TIFF patches as PNG so out-of-sheet areas stay transparent
         const patchBlob = await new Promise(resolve => patchCanvas.toBlob(resolve, 'image/png'));
         if (!patchBlob || taskId !== activePatchTaskId) return null;
 
@@ -1050,11 +1076,16 @@
         const activeMap = isSideBySide ? sideMapNew : primaryMap;
         if (!activeMap || !activeMap.getContainer() || activeMap.getContainer().clientWidth === 0) return;
 
-        const sheetBounds = fullOldBounds || compBounds;
-        const fullSheetFitZoom = activeMap.getBoundsZoom(sheetBounds, false, [10, 10]);
+        const compFitZoom = activeMap.getBoundsZoom(compBounds, false, [10, 10]);
         const currentZoom = activeMap.getZoom();
 
-        if (currentZoom <= fullSheetFitZoom + 0.15) {
+        // Check actual displayed screen pixel density vs base composite bitmap width
+        const compSwPt = activeMap.latLngToContainerPoint(L.latLng(compBounds[0][0], compBounds[0][1]));
+        const compNePt = activeMap.latLngToContainerPoint(L.latLng(compBounds[1][0], compBounds[1][1]));
+        const compScreenPxW = Math.abs(compNePt.x - compSwPt.x) * (window.devicePixelRatio || 1);
+        const baseBitmapW = compPatchContext.baseCanvasW || compBounds[1][1];
+
+        if (currentZoom <= compFitZoom + 0.12 && compScreenPxW <= baseBitmapW * 1.05) {
             hidePatchOverlay();
             return;
         }
@@ -1130,10 +1161,35 @@
                 cropH
             } = compPatchContext;
 
-            const oldX0 = offsetX + cropWest;
-            const oldY0 = offsetY + (cropH - cropNorth);
             const oldSpanW = cropEast - cropWest;
             const oldSpanH = cropNorth - cropSouth;
+
+            // Clamp Old Map patch strictly to dimOld's sheet pixels [0..dimOld.w, 0..dimOld.h]
+            const oldRawX0 = offsetX + cropWest;
+            const oldRawY0 = offsetY + (cropH - cropNorth);
+            const oldRawX1 = oldRawX0 + oldSpanW;
+            const oldRawY1 = oldRawY0 + oldSpanH;
+
+            const clampedOldX0 = Math.max(0, Math.min(dimOld.w, oldRawX0));
+            const clampedOldY0 = Math.max(0, Math.min(dimOld.h, oldRawY0));
+            const clampedOldX1 = Math.max(clampedOldX0, Math.min(dimOld.w, oldRawX1));
+            const clampedOldY1 = Math.max(clampedOldY0, Math.min(dimOld.h, oldRawY1));
+
+            const clampedOldW = clampedOldX1 - clampedOldX0;
+            const clampedOldH = clampedOldY1 - clampedOldY0;
+
+            let oldPatchBounds = null;
+            let oldCoords = null;
+            if (clampedOldW > 0.5 && clampedOldH > 0.5) {
+                const oSouth = cropH - (clampedOldY1 - offsetY);
+                const oNorth = cropH - (clampedOldY0 - offsetY);
+                const oWest = clampedOldX0 - offsetX;
+                const oEast = clampedOldX1 - offsetX;
+                oldPatchBounds = [[oSouth, oWest], [oNorth, oEast]];
+                oldCoords = { south: oSouth, west: oWest, north: oNorth, east: oEast };
+            }
+
+            const oldScreenPixelW = Math.max(2, cropScreenPixelW * (clampedOldW / Math.max(1, oldSpanW)));
 
             isPatchRendering = true;
             let nextOldUrl = null;
@@ -1141,31 +1197,33 @@
             let nextNewHasAlpha = false;
 
             try {
-                // 1. Render Old Map high-res patch (PDF vector or TIFF raster)
-                if (pageOld) {
-                    nextOldUrl = await renderAxisAlignedPdfPatch({
-                        page: pageOld,
-                        baseW: dimOld.w,
-                        baseH: dimOld.h,
-                        subX: oldX0,
-                        subY: oldY0,
-                        subW: oldSpanW,
-                        subH: oldSpanH,
-                        screenPixelW: cropScreenPixelW,
-                        taskId
-                    });
-                } else if (tiffHighResOld) {
-                    nextOldUrl = await renderAxisAlignedTiffPatch({
-                        tiffHighRes: tiffHighResOld,
-                        baseW: dimOld.w,
-                        baseH: dimOld.h,
-                        subX: oldX0,
-                        subY: oldY0,
-                        subW: oldSpanW,
-                        subH: oldSpanH,
-                        screenPixelW: cropScreenPixelW,
-                        taskId
-                    });
+                // 1. Render Old Map high-res patch within dimOld
+                if (oldPatchBounds) {
+                    if (pageOld) {
+                        nextOldUrl = await renderAxisAlignedPdfPatch({
+                            page: pageOld,
+                            baseW: dimOld.w,
+                            baseH: dimOld.h,
+                            subX: clampedOldX0,
+                            subY: clampedOldY0,
+                            subW: clampedOldW,
+                            subH: clampedOldH,
+                            screenPixelW: oldScreenPixelW,
+                            taskId
+                        });
+                    } else if (tiffHighResOld) {
+                        nextOldUrl = await renderAxisAlignedTiffPatch({
+                            tiffHighRes: tiffHighResOld,
+                            baseW: dimOld.w,
+                            baseH: dimOld.h,
+                            subX: clampedOldX0,
+                            subY: clampedOldY0,
+                            subW: clampedOldW,
+                            subH: clampedOldH,
+                            screenPixelW: oldScreenPixelW,
+                            taskId
+                        });
+                    }
                 }
 
                 if (taskId !== activePatchTaskId) {
@@ -1173,14 +1231,14 @@
                     return;
                 }
 
-                // 2. Render aligned/warped New Map high-res patch (PDF vector or TIFF raster)
+                // 2. Render aligned/warped New Map high-res patch
                 if (pageNew) {
                     const warpedRes = await renderWarpedPdfPatch({
                         pageNew,
                         dimNew,
                         matrix,
-                        oldX0,
-                        oldY0,
+                        oldX0: oldRawX0,
+                        oldY0: oldRawY0,
                         oldSpanW,
                         oldSpanH,
                         screenPixelW: cropScreenPixelW,
@@ -1195,8 +1253,8 @@
                         tiffHighResNew,
                         dimNew,
                         matrix,
-                        oldX0,
-                        oldY0,
+                        oldX0: oldRawX0,
+                        oldY0: oldRawY0,
                         oldSpanW,
                         oldSpanH,
                         screenPixelW: cropScreenPixelW,
@@ -1225,41 +1283,44 @@
                     return;
                 }
 
-                const patchBounds = [[cropSouth, cropWest], [cropNorth, cropEast]];
-                const coords = { south: cropSouth, west: cropWest, north: cropNorth, east: cropEast };
+                const newPatchBounds = [[cropSouth, cropWest], [cropNorth, cropEast]];
+                const newCoords = { south: cropSouth, west: cropWest, north: cropNorth, east: cropEast };
 
                 if (curIsSide) {
-                    if (nextOldUrl && sideMapOld) {
-                        const newSideOldOverlay = L.imageOverlay(nextOldUrl, patchBounds, { pane: 'tilePane', zIndex: 200 }).addTo(sideMapOld);
+                    if (nextOldUrl && oldPatchBounds && sideMapOld) {
+                        const newSideOldOverlay = L.imageOverlay(nextOldUrl, oldPatchBounds, { pane: 'tilePane', zIndex: 200 }).addTo(sideMapOld);
                         removeOverlayAndRevoke(sideMapOld, patchSideOld, patchSideOldUrl);
                         patchSideOld = newSideOldOverlay;
                         patchSideOldUrl = nextOldUrl;
-                    } else if (!nextOldUrl) {
+                    } else {
+                        if (nextOldUrl) URL.revokeObjectURL(nextOldUrl);
                         removeOverlayAndRevoke(sideMapOld, patchSideOld, patchSideOldUrl);
                         patchSideOld = null;
                         patchSideOldUrl = null;
                     }
 
                     if (nextNewUrl && sideMapNew) {
-                        const newSideNewOverlay = L.imageOverlay(nextNewUrl, patchBounds, { pane: 'tilePane', zIndex: 200 }).addTo(sideMapNew);
+                        const newSideNewOverlay = L.imageOverlay(nextNewUrl, newPatchBounds, { pane: 'tilePane', zIndex: 200 }).addTo(sideMapNew);
                         removeOverlayAndRevoke(sideMapNew, patchSideNew, patchSideNewUrl);
                         patchSideNew = newSideNewOverlay;
                         patchSideNewUrl = nextNewUrl;
-                    } else if (!nextNewUrl) {
+                    } else {
+                        if (nextNewUrl) URL.revokeObjectURL(nextNewUrl);
                         removeOverlayAndRevoke(sideMapNew, patchSideNew, patchSideNewUrl);
                         patchSideNew = null;
                         patchSideNewUrl = null;
                     }
 
-                    activePatchCoords = coords;
-                    activePatchBounds = L.latLngBounds(patchBounds);
+                    activeOldPatchCoords = oldCoords;
+                    activeNewPatchCoords = newCoords;
+                    activePatchBounds = L.latLngBounds(newPatchBounds);
                     activePatchTarget = 'sidebyside';
                     lastPatchZoom = curMap.getZoom();
                 } else if (primaryMap) {
                     const { oldOp, newOp } = getModeOpacities();
 
-                    if (nextOldUrl) {
-                        const newOldOverlay = L.imageOverlay(nextOldUrl, patchBounds, {
+                    if (nextOldUrl && oldPatchBounds) {
+                        const newOldOverlay = L.imageOverlay(nextOldUrl, oldPatchBounds, {
                             pane: 'tilePane',
                             zIndex: 150,
                             opacity: oldOp
@@ -1268,31 +1329,34 @@
                         patchCompOld = newOldOverlay;
                         patchCompOldUrl = nextOldUrl;
                     } else {
+                        if (nextOldUrl) URL.revokeObjectURL(nextOldUrl);
                         removeOverlayAndRevoke(primaryMap, patchCompOld, patchCompOldUrl);
                         patchCompOld = null;
                         patchCompOldUrl = null;
                     }
 
                     if (nextNewUrl) {
-                        const newNewOverlay = L.imageOverlay(nextNewUrl, patchBounds, {
+                        const newNewOverlay = L.imageOverlay(nextNewUrl, newPatchBounds, {
                             pane: 'tilePane',
                             zIndex: 250,
                             opacity: newOp
                         }).addTo(primaryMap);
-                        applyPatchNewSwipeClip(newNewOverlay, coords);
+                        applyPatchNewSwipeClip(newNewOverlay, newCoords);
                         removeOverlayAndRevoke(primaryMap, patchCompNew, patchCompNewUrl);
                         patchCompNew = newNewOverlay;
                         patchCompNewUrl = nextNewUrl;
                         patchCompNewHasAlpha = nextNewHasAlpha;
                     } else {
+                        if (nextNewUrl) URL.revokeObjectURL(nextNewUrl);
                         removeOverlayAndRevoke(primaryMap, patchCompNew, patchCompNewUrl);
                         patchCompNew = null;
                         patchCompNewUrl = null;
                         patchCompNewHasAlpha = false;
                     }
 
-                    activePatchCoords = coords;
-                    activePatchBounds = L.latLngBounds(patchBounds);
+                    activeOldPatchCoords = oldCoords;
+                    activeNewPatchCoords = newCoords;
+                    activePatchBounds = L.latLngBounds(newPatchBounds);
                     activePatchTarget = 'primary';
                     lastPatchZoom = curMap.getZoom();
 
@@ -1367,6 +1431,7 @@
         getActiveLeaflet,
         getMode,
         getCompBounds,
+        isLatLngOnVisibleMap,
         setCalibrationPatchContext,
         clearCalibrationPatchContext,
         scheduleViewportPatch,

@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF Metadata Viewer</title>
+
+    <!-- External Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <link rel="icon" type="image/x-icon" href="logo.png">
+
+    <style>
+        html.has-cached-auth #authGate { display: none !important; }
+
+        :root {
+            /* Assessor Map QA Platform Palette */
+            --app-bg: #2d373e;
+            --frame-bg: #58646e;
+            --header-bg: #36424a;
+            --panel-bg: #44535d;
+            --panel-hover: #3d4b54;
+            --card-bg: #36424a;
+            --code-bg: #222a30;
+            --accent-cyan: #1985a1;
+            --accent-hover: #146c82;
+            --border-dark: rgba(0, 0, 0, 0.25);
+            --border-light: rgba(255, 255, 255, 0.12);
+            --text-white: #f8fafc;
+            --text-slate: #cbd5e1;
+            --text-muted: #94a3b8;
+            --btn-secondary: #4b5f70;
+            --btn-secondary-hover: #3a4c59;
+
+            --badge-green-bg: #104130;
+            --badge-green-txt: #4ade80;
+            --badge-green-border: rgba(74, 222, 128, 0.3);
+
+            --badge-red-bg: #3c2b30;
+            --badge-red-txt: #ff6467;
+            --badge-red-border: rgba(255, 100, 103, 0.25);
+
+            --badge-amber-bg: #422006;
+            --badge-amber-txt: #fde047;
+            --badge-amber-border: rgba(250, 204, 21, 0.3);
+
+            --badge-blue-bg: #1985a1;
+            --badge-blue-txt: #ffffff;
+            --badge-gray-bg: #334155;
+            --badge-gray-txt: #94a3b8;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--app-bg);
+            color: var(--text-white);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+            scrollbar-width: thin;
+        }
+
+        /* Dark Sleek Scrollbars */
+        * {
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+        }
+        *::-webkit-scrollbar { width: 6px; height: 6px; }
+        *::-webkit-scrollbar-track { background: transparent; }
+        *::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.25); border-radius: 9999px; }
+        *::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.45); }
+
+        .drop-zone {
+            border: 2px dashed var(--accent-cyan);
+            border-radius: 8px;
+            padding: 10px 20px;
+            text-align: center;
+            background-color: var(--panel-bg);
+            cursor: pointer;
+            transition: all 0.15s ease;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: var(--text-slate);
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+            margin-bottom: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 42px;
+        }
+
+        .drop-zone:hover,
+        .drop-zone.drag-active {
+            background-color: var(--panel-hover);
+            border-color: #38bdf8;
+            color: #ffffff;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+        }
+
+        /* Subtle full-window outline when dragging a PDF anywhere over the viewport */
+        body.window-drag-active::after {
+            content: '';
+            position: fixed;
+            inset: 6px;
+            border: 2px dashed #38bdf8;
+            border-radius: 12px;
+            background: rgba(25, 133, 161, 0.08);
+            pointer-events: none;
+            z-index: 9000;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: stretch;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+
+        .btn-action {
+            background-color: var(--btn-secondary);
+            color: #ffffff;
+            border: 1px solid var(--border-dark);
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.75rem;
+            font-weight: 700;
+            transition: all 0.15s ease;
+            height: 100%;
+            min-height: 42px;
+        }
+
+        .btn-action:hover {
+            background-color: var(--btn-secondary-hover);
+        }
+
+        .main-container {
+            display: flex;
+            flex: 1;
+            gap: 12px;
+            min-height: 0;
+        }
+
+        .panel {
+            flex: 1;
+            background-color: var(--frame-bg);
+            border: 1px solid var(--border-dark);
+            border-radius: 10px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            min-width: 0;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+        }
+
+        .panel-header {
+            padding: 9px 14px;
+            background-color: var(--header-bg);
+            border-bottom: 1px solid var(--border-dark);
+            font-weight: 800;
+            font-size: 0.82rem;
+            letter-spacing: 0.03em;
+            color: #ffffff;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-shrink: 0;
+            user-select: none;
+        }
+
+        .panel-body {
+            flex: 1;
+            overflow-y: auto;
+            min-height: 0;
+            padding: 12px;
+        }
+
+        /* Summary Cards */
+        .summary-card {
+            background-color: var(--panel-bg);
+            border: 1px solid var(--border-dark);
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-bottom: 10px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+        }
+
+        .summary-card:last-child { margin-bottom: 0; }
+
+        .summary-card-title {
+            font-size: 0.72rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--text-slate);
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid rgba(0,0,0,0.15);
+            padding-bottom: 4px;
+        }
+
+        .prop-grid {
+            display: grid;
+            grid-template-columns: 140px 1fr;
+            row-gap: 6px;
+            column-gap: 8px;
+            font-size: 0.8rem;
+            align-items: baseline;
+        }
+
+        .prop-key { color: var(--text-slate); font-weight: 600; font-size: 0.75rem; }
+        .prop-val { color: #ffffff; font-weight: 700; word-break: break-word; }
+        .prop-val-sub { display: block; font-size: 0.72rem; font-weight: 500; color: var(--text-muted); margin-top: 1px; }
+
+        /* Fonts Tree Style */
+        .font-tree-node {
+            background: rgba(0, 0, 0, 0.15);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 6px;
+            padding: 6px 10px;
+            margin-bottom: 6px;
+            font-size: 0.75rem;
+        }
+        .font-tree-node:last-child { margin-bottom: 0; }
+        .font-name { font-weight: 700; color: #38bdf8; }
+        .font-meta { font-size: 0.7rem; color: var(--text-slate); margin-top: 2px; }
+
+        .pac-category-bar {
+            display: flex; gap: 4px; margin-bottom: 8px; background: rgba(0, 0, 0, 0.18);
+            padding: 4px; border-radius: 6px;
+        }
+
+        .pac-cat-btn {
+            flex: 1; background: transparent; border: 1px solid transparent; color: var(--text-slate);
+            font-size: 0.68rem; font-weight: 800; padding: 4px 6px; border-radius: 4px; cursor: pointer;
+            display: flex; align-items: center; justify-content: center; gap: 4px; transition: all 0.12s ease;
+        }
+
+        .pac-cat-btn:hover { background: rgba(255, 255, 255, 0.05); color: #ffffff; }
+        .pac-cat-btn.active {
+            background: var(--header-bg); color: #ffffff; border-color: rgba(255, 255, 255, 0.15);
+            box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+        }
+
+        .pac-status-banner {
+            font-size: 0.74rem; font-weight: 700; padding: 6px 8px; border-radius: 4px;
+            margin-bottom: 8px; background: rgba(0, 0, 0, 0.15);
+        }
+
+        .pac-table { width: 100%; border-collapse: collapse; font-size: 0.73rem; }
+        .pac-table th {
+            text-align: left; padding: 4px 6px; font-size: 0.64rem; text-transform: uppercase;
+            color: var(--text-muted); border-bottom: 1px solid rgba(0, 0, 0, 0.2);
+        }
+        .pac-table th:not(:first-child) { text-align: center; width: 48px; }
+        .pac-table td { padding: 4px 6px; border-bottom: 1px solid rgba(0, 0, 0, 0.1); color: var(--text-slate); font-weight: 600; }
+        .pac-table td:not(:first-child) { text-align: center; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.7rem; }
+
+        .badge {
+            display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px;
+            font-size: 0.68rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; border: 1px solid transparent;
+        }
+
+        .badge-green { background: var(--badge-green-bg); color: var(--badge-green-txt); border-color: var(--badge-green-border); }
+        .badge-red   { background: var(--badge-red-bg); color: var(--badge-red-txt); border-color: var(--badge-red-border); }
+        .badge-amber { background: var(--badge-amber-bg); color: var(--badge-amber-txt); border-color: var(--badge-amber-border); }
+        .badge-blue  { background: var(--badge-blue-bg); color: var(--badge-blue-txt); }
+        .badge-gray  { background: var(--badge-gray-bg); color: var(--badge-gray-txt); }
+
+        /* Unified Raw Stream Printout */
+        #rawPane {
+            padding: 14px;
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+            font-size: 0.74rem; line-height: 1.48; background-color: var(--code-bg);
+            color: var(--text-slate); white-space: pre-wrap; word-break: break-all; user-select: text;
+        }
+
+        /* Syntax Color Tokens */
+        .pdf-section-title { color: #fde047; font-weight: 900; }
+        .pdf-obj-header    { color: #f59e0b; font-weight: bold; }
+        .pdf-dict-delim    { color: #fb923c; font-weight: bold; }
+        .pdf-tag-key       { color: #38bdf8; font-weight: 700; }
+        .pdf-str-val       { color: #fed7aa; }
+        .pdf-ocr-box       { color: #4ade80; font-weight: 600; }
+        .pdf-keyword       { color: #f472b6; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <!-- Unified Auth Gate -->
+    <div id="authGate" class="fixed inset-0 bg-[#4c5c68] flex items-center justify-center z-[9999] transition-opacity duration-300">
+        <div class="bg-white py-6 px-8 rounded-2xl shadow-2xl max-w-md w-full text-center border border-gray-100 mx-4">
+            <img src="logo.png" alt="County Logo" class="w-44 h-auto mx-auto -mt-4 -mb-2 object-contain drop-shadow-sm">
+            <div id="authContent">
+                <p class="text-xs text-gray-400 py-2">Loading sign-in...</p>
+            </div>
+            <div id="authErrorMsg" class="mt-4 text-xs font-semibold text-red-600 bg-red-50 p-2.5 rounded-lg border border-red-200 hidden"></div>
+        </div>
+    </div>
+
+    <!-- Unified Application Header -->
+    <header class="bg-[#4c5c68] text-white p-4 shadow-md flex justify-between items-center z-50 border-b border-white/10 shrink-0">
+        <div class="flex items-center space-x-4">
+            <img src="logo.png" alt="County Logo" class="h-8 w-auto object-contain">
+            <h1 class="text-xl font-bold tracking-tight">PDF Metadata Viewer</h1>
+            <a href="index.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">QA Tool</a>
+            <a href="comparisontool.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">Comparison Tool</a>
+            <a href="pdfmetadataviewer.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">PDF Metadata Viewer</a>
+        </div>
+        <div class="flex items-center space-x-4">
+            <span id="userBadge" class="text-xs bg-black/20 px-2.5 py-1 rounded-md text-slate-200 border border-white/5 font-medium"></span>
+            <button id="signOutBtn" class="text-xs font-semibold bg-white/10 hover:bg-white/20 text-white px-3 py-1.5 rounded transition cursor-pointer">Sign Out</button>
+        </div>
+    </header>
+
+    <!-- Main Workspace Area -->
+    <div class="flex-1 flex flex-col p-4 overflow-hidden gap-3">
+        <!-- Controls Row: Database Dropdown + OR + Wide Drag-and-Drop Bar + Action Buttons -->
+        <div class="flex items-center justify-between gap-3 shrink-0">
+            <!-- Database Dropdown (Matches Comparison Tool UI & Width) -->
+            <div class="relative w-72 shrink-0" id="dbSelectWrapper">
+                <button id="customSelectBtn" type="button" class="w-full min-h-[42px] bg-[#37434d] hover:bg-[#2f3942] text-xs text-slate-100 px-3 py-2.5 rounded-lg border border-white/10 outline-none flex justify-between items-center cursor-pointer transition shadow-sm">
+                    <span id="customSelectLabel" class="truncate text-slate-300 font-medium">Select Map...</span>
+                    <span class="text-[10px] text-slate-400 ml-1.5 shrink-0">▼</span>
+                </button>
+
+                <div id="customSelectMenu" class="absolute left-0 right-0 top-full mt-1.5 bg-[#2d3740] border border-slate-600/60 rounded-lg shadow-2xl max-h-80 overflow-y-auto z-50 hidden p-1.5 space-y-2">
+                    <p class="text-xs text-slate-400 italic p-2">Loading maps database...</p>
+                </div>
+            </div>
+
+            <span class="text-[10px] text-slate-400 font-bold uppercase shrink-0">OR</span>
+
+            <!-- Wide Drag & Drop Upload Bar -->
+            <input type="file" id="fileInput" accept=".pdf,application/pdf" style="display: none;">
+            <div class="drop-zone flex-1 min-w-0" id="dropZone">
+                <span class="truncate">
+                    Drag &amp; Drop your <span data-map-term="singular">Assessor Map</span> PDF anywhere on the page, or <span style="color: #38bdf8; text-decoration: underline;">Browse Local File</span>
+                </span>
+            </div>
+
+            <!-- Copy Actions -->
+            <div class="toolbar">
+                <button id="copySummaryBtn" class="btn-action" type="button">Copy Summary</button>
+                <button id="copyRawBtn" class="btn-action" type="button">Copy Complete Stream</button>
+            </div>
+        </div>
+
+        <!-- Split Panels -->
+        <div class="main-container">
+            <!-- LEFT: Properties & Summary -->
+            <div class="panel">
+                <div class="panel-header">
+                    <span>Summary</span>
+                    <span id="summaryBadge" class="badge badge-gray">No Map Loaded</span>
+                </div>
+                <div class="panel-body" id="summaryPane"></div>
+            </div>
+
+            <!-- RIGHT: Single Long Continuous Raw Printout -->
+            <div class="panel">
+                <div class="panel-header">
+                    <span>Raw PDF Data</span>
+                    <span style="font-size: 0.68rem; color: var(--text-muted); font-weight: 600;">Full Bytecode Stream</span>
+                </div>
+                <div class="panel-body" id="rawPane"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Application Modules -->
+    <script src="config.js"></script>
+    <script src="javascript/helpers.js"></script>
+    <script src="javascript/pdfmetadataviewer.js"></script>
+    <script src="javascript/auth.js"></script>
+</body>
+</html>

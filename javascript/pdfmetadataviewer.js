@@ -218,30 +218,6 @@ function renderSummaryHeaderBadge(info) {
     `;
 }
 
-function setContentTypeIndicator(type) {
-    const container = document.getElementById('contentTypeSeg');
-    if (!container) return;
-
-    const labels = {
-        vector: 'Vector only (no embedded raster images detected)',
-        raster: 'Raster only (bitmap/scanned content)',
-        hybrid: 'Hybrid (both vector paths and raster images)',
-        unknown: 'Unknown'
-    };
-
-    container.setAttribute('aria-label', `PDF content type: ${labels[type] || 'Unknown'}`);
-    container.title = labels[type] || 'Unknown';
-
-    container.querySelectorAll('.seg-item').forEach(el => {
-        const itemType = el.dataset.type;
-        const active = itemType === type;
-        el.classList.toggle('is-active', active);
-        el.classList.toggle('is-vector', active && type === 'vector');
-        el.classList.toggle('is-raster', active && type === 'raster');
-        el.classList.toggle('is-hybrid', active && type === 'hybrid');
-    });
-}
-
 function resetDropdownSelection() {
     if (customSelectLabel) {
         customSelectLabel.innerText = 'Select Map...';

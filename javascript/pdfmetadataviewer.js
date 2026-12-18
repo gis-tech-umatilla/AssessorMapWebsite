@@ -45,6 +45,202 @@ if (customSelectBtn && customSelectMenu) {
 window.addEventListener('auth:success', (e) => {
     populateMapDropdown(e.detail?.prefix);
 });
+function multiplyPdfMatrices(m1, m2) {
+    return [
+        m1[0] * m2[0] + m1[2] * m2[1],
+        m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3],
+        m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+        m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
+}
+
+async function detectPdfContentType(pdf) {
+    const OPS = pdfjsLib.OPS;
+
+    // TOLERANCES (easy to adjust):
+    // Set RASTER_LIGHT_TOLERANCE to 0 if you want even a 1-2% raster County Logo to light up RASTER.
+    // Set it to 0.03 (3% of sheet area) to keep tiny logos from lighting up RASTER.
+    const RASTER_LIGHT_TOLERANCE = 0.00;
+    // Minimum painted vector paths per page to count as real vector linework (ignores 1-3 scan framing rects; OCR text is already ignored)
+    const VECTOR_PATH_TOLERANCE = 10;
+    // Path count that represents a "full" vector sheet when balancing against a full-page aerial
+    const FULL_VECTOR_PATH_REF = 400;
+
+    let totalRasterImages = 0;
+    let totalVectorPaints = 0;
+    let hasTextOps = false;
+    let sumRasterRatio = 0;
+    let sumVectorWeight = 0;
+    let maxPageRasterRatio = 0;
+
+    for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const view = page.view || [0, 0, 612, 792];
+        const pageArea = Math.max(1, Math.abs((view[2] - view[0]) * (view[3] - view[1])));
+
+        const opList = await page.getOperatorList();
+        const fns = opList.fnArray || [];
+        const args = opList.argsArray || [];
+
+        let ctm = [1, 0, 0, 1, 0, 0];
+        const ctmStack = [];
+        let pageRasterArea = 0;
+        let pageVectorPaints = 0;
+
+        for (let i = 0; i < fns.length; i++) {
+            const fn = fns[i];
+            const fnArgs = args[i];
+
+            if (fn === OPS.save) {
+                ctmStack.push(ctm);
+            } else if (fn === OPS.restore) {
+                ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+            } else if (fn === OPS.transform && Array.isArray(fnArgs) && fnArgs.length === 6) {
+                ctm = multiplyPdfMatrices(ctm, fnArgs);
+            } else if (fn === OPS.paintFormXObjectBegin) {
+                ctmStack.push(ctm);
+                const matrix = fnArgs && fnArgs[0];
+                if (Array.isArray(matrix) && matrix.length === 6) {
+                    ctm = multiplyPdfMatrices(ctm, matrix);
+                }
+            } else if (fn === OPS.paintFormXObjectEnd) {
+                ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+            } else if (
+                fn === OPS.paintImageXObject ||
+                fn === OPS.paintJpegXObject ||
+                fn === OPS.paintInlineImageXObject ||
+                fn === OPS.paintImageMaskXObject ||
+                fn === OPS.paintImageXObjectRepeat ||
+                fn === OPS.paintImageMaskXObjectRepeat
+            ) {
+                totalRasterImages++;
+                const drawnArea = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
+                pageRasterArea += drawnArea > 0 ? drawnArea : pageArea;
+            } else if (
+                fn === OPS.stroke ||
+                fn === OPS.closeStroke ||
+                fn === OPS.fill ||
+                fn === OPS.eoFill ||
+                fn === OPS.fillStroke ||
+                fn === OPS.eoFillStroke ||
+                fn === OPS.closeFillStroke ||
+                fn === OPS.closeEOFillStroke
+            ) {
+                pageVectorPaints++;
+                totalVectorPaints++;
+            } else if (fn === OPS.showText || fn === OPS.showSpacedText) {
+                hasTextOps = true;
+            }
+        }
+
+        const pageRasterRatio = Math.min(1, pageRasterArea / pageArea);
+        maxPageRasterRatio = Math.max(maxPageRasterRatio, pageRasterRatio);
+        sumRasterRatio += pageRasterRatio;
+
+        // Ignore 1-9 framing/clipping rectangles on scanned sheets; otherwise scale up to 1.0
+        const effectiveVector = pageVectorPaints >= VECTOR_PATH_TOLERANCE
+            ? Math.min(1, pageVectorPaints / FULL_VECTOR_PATH_REF)
+            : (pageRasterRatio === 0 && (pageVectorPaints > 0 || hasTextOps) ? 1 : 0);
+
+        sumVectorWeight += effectiveVector;
+    }
+
+    const avgRaster = sumRasterRatio / Math.max(1, pdf.numPages);
+    const avgVector = sumVectorWeight / Math.max(1, pdf.numPages);
+
+    const hasRaster = totalRasterImages > 0 && maxPageRasterRatio > RASTER_LIGHT_TOLERANCE;
+    const hasVector = avgVector > 0 || (!hasRaster && (totalVectorPaints > 0 || hasTextOps));
+
+    let vectorPct = 0;
+    let rasterPct = 0;
+
+    if (hasVector && hasRaster) {
+        const totalWeight = avgVector + avgRaster;
+        rasterPct = Math.round((avgRaster / totalWeight) * 100);
+        // Clamp so if both are active, neither displays as "0%" or "100%"
+        rasterPct = Math.min(99, Math.max(1, rasterPct));
+        vectorPct = 100 - rasterPct;
+    } else if (hasVector) {
+        vectorPct = 100;
+        rasterPct = 0;
+    } else if (hasRaster) {
+        vectorPct = 0;
+        rasterPct = 100;
+    }
+
+    return {
+        hasVector,
+        hasRaster,
+        vectorPct,
+        rasterPct,
+        totalRasterImages,
+        totalVectorPaints,
+        sheetRasterCoveragePct: (maxPageRasterRatio * 100).toFixed(1)
+    };
+}
+
+function renderSummaryHeaderBadge(info) {
+    if (!summaryBadge || !info) return;
+
+    const {
+        hasVector,
+        hasRaster,
+        vectorPct,
+        rasterPct,
+        totalRasterImages,
+        totalVectorPaints,
+        sheetRasterCoveragePct
+    } = info;
+
+    const tooltipParts = [
+        `Composition split: ${vectorPct}% Vector / ${rasterPct}% Raster`,
+        `Painted vector paths: ${totalVectorPaints.toLocaleString()}`,
+        `Embedded raster images: ${totalRasterImages} (${sheetRasterCoveragePct}% of sheet area; OCR text ignored)`
+    ];
+    const tooltip = tooltipParts.join(' | ');
+
+    const vecClass = hasVector ? 'is-active is-vector' : '';
+    const rasClass = hasRaster ? 'is-active is-raster' : '';
+
+    const vecPctHtml = (vectorPct > 0 && vectorPct < 100) ? `<span class="seg-pct">${vectorPct}%</span>` : '';
+    const rasPctHtml = (rasterPct > 0 && rasterPct < 100) ? `<span class="seg-pct">${rasterPct}%</span>` : '';
+
+    summaryBadge.className = 'seg-status';
+    summaryBadge.title = tooltip;
+    summaryBadge.setAttribute('role', 'status');
+    summaryBadge.setAttribute('aria-label', tooltip);
+
+    summaryBadge.innerHTML = `
+        <span class="seg-item ${vecClass}">Vector${vecPctHtml}</span>
+        <span class="seg-item ${rasClass}">Raster${rasPctHtml}</span>
+    `;
+}
+
+function setContentTypeIndicator(type) {
+    const container = document.getElementById('contentTypeSeg');
+    if (!container) return;
+
+    const labels = {
+        vector: 'Vector only (no embedded raster images detected)',
+        raster: 'Raster only (bitmap/scanned content)',
+        hybrid: 'Hybrid (both vector paths and raster images)',
+        unknown: 'Unknown'
+    };
+
+    container.setAttribute('aria-label', `PDF content type: ${labels[type] || 'Unknown'}`);
+    container.title = labels[type] || 'Unknown';
+
+    container.querySelectorAll('.seg-item').forEach(el => {
+        const itemType = el.dataset.type;
+        const active = itemType === type;
+        el.classList.toggle('is-active', active);
+        el.classList.toggle('is-vector', active && type === 'vector');
+        el.classList.toggle('is-raster', active && type === 'raster');
+        el.classList.toggle('is-hybrid', active && type === 'hybrid');
+    });
+}
 
 function resetDropdownSelection() {
     if (customSelectLabel) {
@@ -339,6 +535,7 @@ async function handleFile(file) {
         const activeGeoChain = vpChain || lgiChain || geoTiffInfo;
 
         const compactOcr = await extractCompactOcr(pdf);
+        const contentType = await detectPdfContentType(pdf);
         const pageGeometries = await extractPageGeometries(pdf, searchablePdfText);
         const fonts = extractDetailedFonts(searchablePdfText);
         const rawXmp = meta.metadata ? meta.metadata.getRaw() : null;
@@ -397,8 +594,7 @@ async function handleFile(file) {
             xobjects
         });
 
-        summaryBadge.className = isGeoreferenced ? 'badge badge-green' : 'badge badge-gray';
-        summaryBadge.innerText = isGeoreferenced ? 'Georeferenced' : 'Not Georeferenced';
+        renderSummaryHeaderBadge(contentType);
         if (fileMetrics) {
             fileMetrics.innerText = `${pdf.numPages} Sheet${pdf.numPages === 1 ? '' : 's'} | ${(file.size / (1024 * 1024)).toFixed(2)} MB`;
         }

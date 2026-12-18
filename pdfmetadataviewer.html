@@ -281,6 +281,56 @@
             font-size: 0.74rem; line-height: 1.48; background-color: var(--code-bg);
             color: var(--text-slate); white-space: pre-wrap; word-break: break-all; user-select: text;
         }
+        .panel-header {
+            min-height: 42px;
+        }
+
+        .seg-status {
+            display: inline-flex;
+            align-items: center;
+            background: rgba(0, 0, 0, 0.22);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            padding: 3px;
+            gap: 4px;
+            user-select: none;
+        }
+
+        .seg-item {
+            display: inline-flex;
+            align-items: baseline;
+            gap: 6px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            padding: 4px 11px;
+            border-radius: 6px;
+            color: var(--text-muted);
+            opacity: 0.35;
+            line-height: 1.2;
+            transition: all 0.15s ease;
+        }
+
+        .seg-pct {
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+            font-size: 0.84rem;
+            font-weight: 800;
+            letter-spacing: -0.01em;
+            line-height: 1;
+        }
+
+        /* Quiet, native slate-white active state for both Vector and Raster */
+        .seg-item.is-active {
+            opacity: 1;
+            background: rgba(255, 255, 255, 0.11);
+            color: #cbd5e1; /* soft light gray for the word */
+            box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+        }
+
+        .seg-item.is-active .seg-pct {
+            color: #f8fafc; /* slightly brighter grayish-white for the % number */
+        }
 
         /* Syntax Color Tokens */
         .pdf-section-title { color: #fde047; font-weight: 900; }
@@ -442,13 +492,13 @@
         <!-- Split Panels -->
         <div class="main-container">
             <!-- LEFT: Properties & Summary -->
-            <div class="panel">
-                <div class="panel-header">
-                    <span>Summary</span>
-                    <span id="summaryBadge" class="badge badge-gray">No Map Loaded</span>
-                </div>
-                <div class="panel-body" id="summaryPane"></div>
+        <div class="panel">
+            <div class="panel-header">
+                <span>Summary</span>
+                <span id="summaryBadge" class="badge badge-gray">No Map Loaded</span>
             </div>
+            <div class="panel-body" id="summaryPane"></div>
+        </div>
 
             <!-- RIGHT: Single Long Continuous Raw Printout -->
             <div class="panel">

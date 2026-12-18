@@ -180,4 +180,6 @@ window.REVIEWER_SORT_ORDER = REVIEWER_SORT_ORDER;
 window.DEFAULT_EMAIL_DOMAIN = DEFAULT_EMAIL_DOMAIN;
 window.NAME_CASING_OVERRIDES = NAME_CASING_OVERRIDES;
 window.REVIEWER_INITIALS = REVIEWER_INITIALS;
-window.getReviewerInitials = getReviewerInitials;
+if (typeof getReviewerInitials === 'function') {
+    window.getReviewerInitials = getReviewerInitials;
+}

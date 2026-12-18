@@ -21,17 +21,63 @@
     <style>
         html.has-cached-auth #authGate { display: none !important; }
     </style>
+<style>
+        html.has-cached-auth #authGate { display: none !important; }
+        #userBadge:empty::before { content: var(--cached-email, ""); }
+    </style>
+<style>
+        html.has-cached-auth #authGate { display: none !important; }
+        #userBadge:empty::before { content: var(--cached-email, ""); }
+    </style>
     <script>
         (function() {
+            const CACHED_EMAIL_KEY = 'cached_user_email';
             try {
                 const hasOAuthHash = window.location.hash.includes('access_token=');
-                const hasSession = Object.keys(localStorage).some(k => {
-                    if (!k.startsWith('sb-') || !k.endsWith('-auth-token')) return false;
-                    const data = JSON.parse(localStorage.getItem(k));
-                    return data && data.access_token;
-                });
+                let hasSession = false;
+                let cachedEmail = '';
+
+                for (const k of Object.keys(localStorage)) {
+                    if (k.startsWith('sb-') && k.endsWith('-auth-token')) {
+                        const raw = localStorage.getItem(k);
+                        if (!raw) continue;
+                        const data = JSON.parse(raw);
+                        if (data && (data.access_token || (data.currentSession && data.currentSession.access_token))) {
+                            hasSession = true;
+                            const sessionUser = (data.user) || (data.currentSession && data.currentSession.user);
+                            if (sessionUser && sessionUser.email) {
+                                cachedEmail = sessionUser.email;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if (!cachedEmail) {
+                    cachedEmail = localStorage.getItem(CACHED_EMAIL_KEY) || '';
+                }
+
                 if (hasSession || hasOAuthHash) {
                     document.documentElement.classList.add('has-cached-auth');
+                }
+
+                if (cachedEmail) {
+                    const cleanEmail = cachedEmail.trim().toLowerCase();
+                    window.__CACHED_USER_EMAIL__ = cleanEmail;
+                    document.documentElement.style.setProperty('--cached-email', `"${cleanEmail.replace(/"/g, '')}"`);
+                }
+
+                function applyCachedBadge() {
+                    const badge = document.getElementById('userBadge');
+                    if (badge && window.__CACHED_USER_EMAIL__ && !badge.textContent.trim()) {
+                        badge.textContent = window.__CACHED_USER_EMAIL__;
+                    }
+                }
+
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', applyCachedBadge);
+                } else {
+                    applyCachedBadge();
                 }
             } catch (e) {}
         })();
@@ -49,20 +95,46 @@
         </div>
     </div>
 
-    <header class="bg-[#4c5c68] text-white p-4 shadow-md flex justify-between items-center z-50 border-b border-white/10">
-        <div class="flex items-center space-x-4">
-            <img src="logo.png" alt="County Logo" class="h-8 w-auto object-contain">
-            <h1 class="text-xl font-bold tracking-tight"><span data-map-term="singular">Assessor Map</span> QA Tool</h1>
-            <a href="index.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">QA Tool</a>
-            <a href="comparisontool.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">Comparison Tool</a>
-            <a href="pdfmetadataviewer.html" class="text-[10pt] bg-black/20 hover:bg-black/40 text-slate-200 px-3 py-1.5 rounded-md border border-white/10 transition font-medium">PDF Metadata Viewer</a>
-        </div>
-        <div class="flex items-center space-x-4">
-            <span id="userBadge" class="text-xs bg-black/20 px-2.5 py-1 rounded-md text-slate-200 border border-white/5 font-medium"></span>
-            <button id="signOutBtn" class="text-xs font-semibold bg-white/10 hover:bg-white/20 text-white px-3 py-1.5 rounded transition cursor-pointer">Sign Out</button>
-        </div>
-    </header>
+<!-- Unified Application Header -->
+<header class="bg-[#4c5c68] text-white h-14 px-4 shadow-md flex items-center justify-between border-b border-white/10 shrink-0">
+  <!-- Left: Logo + Current Page Title -->
+  <div class="flex items-center gap-3 min-w-0">
+    <img src="logo.png" alt="County Logo" class="h-8 w-auto object-contain shrink-0">
+    <h1 class="text-lg font-bold tracking-tight truncate">
+      <span data-map-term="singular">Assessor Map</span> QA Tool
+    </h1>
+  </div>
 
+  <!-- Right: Compact Segmented Tool Switcher + User Controls -->
+  <div class="flex items-center gap-3.5 shrink-0">
+    <nav aria-label="Primary Tools" class="flex items-center bg-black/20 p-1 rounded-lg border border-white/10 gap-1">
+      <!-- Active link example -->
+      <a href="index.html" aria-current="page"
+         class="text-xs font-semibold px-3 py-1.5 rounded-md bg-white/15 shadow-sm transition">
+        QA Tool
+      </a>
+
+      <!-- Inactive links with subtle outline -->
+      <a href="comparisontool.html"
+         class="text-xs font-medium px-3 py-1.5 rounded-md text-slate-200 border border-white/5 hover:text-white hover:bg-white/10 hover:border-white/20 transition">
+        Map Comparison Tool
+      </a>
+
+      <a href="pdfmetadataviewer.html"
+         class="text-xs font-medium px-3 py-1.5 rounded-md text-slate-200 border border-white/5 hover:text-white hover:bg-white/10 hover:border-white/20 transition">
+        PDF Metadata Viewer
+      </a>
+    </nav>
+
+    <div class="flex items-center gap-2.5">
+      <span id="userBadge" class="min-w-[170px] max-w-[220px] truncate text-center text-xs bg-black/20 px-2.5 py-1 rounded-md text-slate-200 border border-white/10 font-medium"></span>
+      <button id="signOutBtn"
+              class="text-xs font-semibold bg-white/10 hover:bg-white/20 active:bg-white/25 text-white px-3 py-1.5 rounded-md border border-white/10 transition cursor-pointer">
+        Sign Out
+      </button>
+    </div>
+  </div>
+</header>
     <div class="flex-1 flex overflow-hidden w-full relative">
         <!-- LEFT SIDEBAR: LOCKED TO EXACTLY 340px -->
         <aside class="w-[340px] min-w-[340px] max-w-[340px] bg-[#4c5c68] text-slate-100 flex flex-col h-full border-r border-black/20 shadow-xl z-30 shrink-0">

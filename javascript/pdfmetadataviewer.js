@@ -1,18 +1,3 @@
-// Cached Auth Check (hides Login Gate immediately if session token exists)
-(function() {
-    try {
-        const hasOAuthHash = window.location.hash.includes('access_token=');
-        const hasSession = Object.keys(localStorage).some(k => {
-            if (!k.startsWith('sb-') || !k.endsWith('-auth-token')) return false;
-            const data = JSON.parse(localStorage.getItem(k));
-            return data && data.access_token;
-        });
-        if (hasSession || hasOAuthHash) {
-            document.documentElement.classList.add('has-cached-auth');
-        }
-    } catch (e) {}
-})();
-
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
 const dropZone = document.getElementById('dropZone');

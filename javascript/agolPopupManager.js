@@ -1,30 +1,95 @@
 /**
  * agolPopupManager.js
- * - Loads headless ArcGIS Maps SDK modules (FeatureLayer, Feature, Graphic)
- * - Renders Shadow-DOM isolated Calcite/AGOL popups with real Arcade evaluation
- * - Manages bottom-left docked / floating undocked state, collapse, pagination, feature list, and cyan selection halo
+ * - Loads headless ArcGIS Maps SDK 4.31 modules (Map, FeatureLayer, Feature, PopupTemplate, Graphic, reactiveUtils)
+ * - Builds $map strictly from the current app's configured layers
+ * - Stubs absent FeatureSetById/FeatureSetByName layer refs as empty 0-feature sets so 4.31 matches AGOL 5.x behavior
+ * - Streams each PopupTemplate content element independently with accurate completion detection, Calcite spacing,
+ *   exact dual-ring <calcite-loader> SVG spinners, and timestamped [AGOL Popup Debug] console diagnostics
  */
 (() => {
     'use strict';
 
-    // Suppress noisy Esri Arcade $map execution errors in console
-    if (!console._agolErrorFiltered) {
-        console._agolErrorFiltered = true;
-        const origConsoleError = console.error.bind(console);
-        console.error = (...args) => {
-            const first = typeof args[0] === 'string' ? args[0] : '';
-            if (first.includes('arcadeFeatureUtils') || first.includes('arcade-execution-error')) {
-                return;
-            }
-            origConsoleError(...args);
-        };
+    const ESRI_VERSION = '4.31';
+    const ESRI_BASE_URL = `https://js.arcgis.com/${ESRI_VERSION}`;
+
+    // Toggle debug logging in console at any time via: window.AGOL_POPUP_DEBUG = false
+    if (typeof window.AGOL_POPUP_DEBUG === 'undefined') {
+        window.AGOL_POPUP_DEBUG = true;
+    }
+    // Optional console test helper: set `window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS = 1500` in DevTools to hold spinners open
+    if (typeof window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS === 'undefined') {
+        window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS = 0;
     }
 
-    const CALCITE_FONT_FAMILY = `"Avenir Next", "Avenir", "Helvetica Neue", sans-serif`;
+    function debugLog(label, ...args) {
+        if (!window.AGOL_POPUP_DEBUG) return;
+        console.log(
+            `%c[AGOL Popup Debug]%c ${label}`,
+            'color:#007ac2;font-weight:bold;',
+            'color:#334155;font-weight:600;',
+            ...args
+        );
+    }
+
+    const CALCITE_FONT_FAMILY = `'Avenir Next', 'Avenir', 'Helvetica Neue', sans-serif`;
     const CALCITE_TEXT_COLOR = '#4a5568';
     const CALCITE_HEADING_COLOR = '#4a5568';
     const CALCITE_ICON_COLOR = '#6a6a6a';
     const CALCITE_BORDER_COLOR = '#e2e5ea';
+
+    // Exact <calcite-loader inline scale="m" type="indeterminate"> dual-ring SVG captured from Experience Builder
+    const CALCITE_INLINE_LOADER_HTML = `
+        <div class="loading-container" role="progressbar" aria-label="Loading">
+            <div class="calcite-rings">
+                <svg aria-hidden="true" class="ring ring--track" viewBox="0 0 16 16">
+                    <circle cx="8" cy="8" r="7.2"></circle>
+                </svg>
+                <svg aria-hidden="true" class="ring ring--progress" style="stroke-dasharray:10.857344210806325 34.381590000886696;" viewBox="0 0 16 16">
+                    <circle cx="8" cy="8" r="7.2"></circle>
+                </svg>
+            </div>
+        </div>
+    `;
+
+    const CALCITE_SHARED_LOADER_CSS = `
+        @keyframes agolCalciteLoaderRotate {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .loading-container {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            min-height: 36px;
+            padding: 10px 0;
+        }
+        .calcite-rings {
+            position: relative;
+            width: 16px;
+            height: 16px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .calcite-rings .ring {
+            position: absolute;
+            inset: 0;
+            width: 16px;
+            height: 16px;
+            fill: none;
+            stroke-width: 1.6;
+        }
+        .calcite-rings .ring--track {
+            stroke: #eaeaea;
+        }
+        .calcite-rings .ring--progress {
+            stroke: #6a6a6a;
+            stroke-linecap: round;
+            transform-origin: 50% 50%;
+            animation: agolCalciteLoaderRotate 0.88s linear infinite;
+        }
+    `;
 
     const CALCITE_UNDOCK_SVG = `<svg aria-hidden="true" fill="currentColor" width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M16 0H5v5h1V4h9v5h-3v1h4zm-1 3H6V1h9zm-4 3H0v10h11zM1 7h9v2H1zm0 8v-5h9v5z"></path></svg>`;
     const CALCITE_DOCK_LEFT_SVG = `<svg aria-hidden="true" fill="currentColor" width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M0 1v14h16V1zm1 13V2h2v12zm14 0H4V2h11z"></path></svg>`;
@@ -41,13 +106,15 @@
     let selectionLayerGroup = null;
     let onClearHoverCursor = null;
 
-    let esriLayerCache = new Map();
     let esriModulesPromise = null;
+    let esriLayerCache = new Map();
+    let sharedEsriMap = null;
 
     let activePopup = null;
     let dockedPopupEl = null;
-    let activeFeatureWidget = null;
-    let activePopupState = null; // { hits, latlng, currentIdx }
+    let activeFeatureWidgets = [];
+    let activeCleanupFns = [];
+    let activePopupState = null;
     let isDocked = true;
     let isCollapsed = false;
     let showFeatureList = false;
@@ -59,9 +126,9 @@
     }
 
     // ========================================================
-    // 1. HEADLESS ARCGIS SDK LOADER
+    // 1. HEADLESS ARCGIS SDK LOADER & CURRENT-MAP $MAP CONTEXT
     // ========================================================
-    function waitForEsriRequire(timeoutMs = 10000) {
+    function waitForEsriRequire(timeoutMs = 12000) {
         return new Promise((resolve) => {
             if (typeof window.require === 'function') {
                 resolve(true);
@@ -91,9 +158,26 @@
             }
             return new Promise((resolve) => {
                 try {
-                    window.require(['esri/layers/FeatureLayer', 'esri/widgets/Feature', 'esri/Graphic'], (FeatureLayer, Feature, Graphic) => {
-                        resolve({ FeatureLayer, Feature, Graphic });
-                    });
+                    window.require(
+                        [
+                            'esri/Map',
+                            'esri/layers/FeatureLayer',
+                            'esri/widgets/Feature',
+                            'esri/PopupTemplate',
+                            'esri/Graphic',
+                            'esri/core/reactiveUtils'
+                        ],
+                        (EsriMap, FeatureLayer, Feature, PopupTemplate, Graphic, reactiveUtils) => {
+                            resolve({
+                                EsriMap,
+                                FeatureLayer,
+                                Feature,
+                                PopupTemplate,
+                                Graphic,
+                                reactiveUtils
+                            });
+                        }
+                    );
                 } catch (err) {
                     console.warn('[AGOL] Esri SDK load error:', err);
                     esriModulesPromise = null;
@@ -105,33 +189,224 @@
         return esriModulesPromise;
     }
 
+    function getPopupTemplateElements(popupTemplate) {
+        if (!popupTemplate) return [];
+        if (Array.isArray(popupTemplate.content)) return popupTemplate.content;
+        if (typeof popupTemplate.content?.toArray === 'function') return popupTemplate.content.toArray();
+        if (Array.isArray(popupTemplate.popupElements)) return popupTemplate.popupElements;
+        return [];
+    }
+
+    function getPopupArcadeExpressions(popupTemplate) {
+        const exprs = [];
+        if (!popupTemplate) return exprs;
+
+        (popupTemplate.expressionInfos || []).forEach((info) => {
+            if (typeof info?.expression === 'string') exprs.push(info.expression);
+        });
+
+        getPopupTemplateElements(popupTemplate).forEach((el) => {
+            if (typeof el?.expressionInfo?.expression === 'string') {
+                exprs.push(el.expressionInfo.expression);
+            }
+        });
+
+        return exprs;
+    }
+
+    function extractMapLayerRefsFromTemplate(popupTemplate) {
+        const byId = new Map();
+        const byName = new Map();
+
+        const parseFieldList = (rawList) => {
+            const fields = new Set();
+            if (!rawList) return fields;
+            const re = /(['"])([^'"]+)\1/g;
+            let m;
+            while ((m = re.exec(rawList)) !== null) {
+                const f = m[2].trim();
+                if (f && f !== '*') fields.add(f);
+            }
+            return fields;
+        };
+
+        for (const expr of getPopupArcadeExpressions(popupTemplate)) {
+            const idRe = /FeatureSetById\s*\(\s*\$map\s*,\s*(['"])([^'"]+)\1(?:\s*,\s*\[([^\]]*)\])?/g;
+            let m;
+            while ((m = idRe.exec(expr)) !== null) {
+                const id = m[2].trim();
+                if (!id) continue;
+                const set = byId.get(id) || new Set();
+                parseFieldList(m[3]).forEach((f) => set.add(f));
+                byId.set(id, set);
+            }
+
+            const nameRe = /FeatureSetByName\s*\(\s*\$map\s*,\s*(['"])([^'"]+)\1(?:\s*,\s*\[([^\]]*)\])?/g;
+            while ((m = nameRe.exec(expr)) !== null) {
+                const title = m[2].trim();
+                if (!title) continue;
+                const set = byName.get(title) || new Set();
+                parseFieldList(m[3]).forEach((f) => set.add(f));
+                byName.set(title, set);
+            }
+        }
+
+        return { byId, byName };
+    }
+
+    function createEmptyStubLayer(mods, { id, title, fieldNames, spatialReference }) {
+        const fields = [{ name: 'OBJECTID', alias: 'OBJECTID', type: 'oid' }];
+        const seen = new Set(['objectid']);
+
+        (fieldNames || []).forEach((fName) => {
+            if (!fName || seen.has(fName.toLowerCase())) return;
+            seen.add(fName.toLowerCase());
+            fields.push({ name: fName, alias: fName, type: 'string' });
+        });
+
+        const stub = new mods.FeatureLayer({
+            ...(id ? { id } : {}),
+            title: title || id || 'EmptyStub',
+            source: [],
+            objectIdField: 'OBJECTID',
+            geometryType: 'polygon',
+            spatialReference: spatialReference || { wkid: 3857 },
+            fields
+        });
+        stub._isAgolEmptyStub = true;
+        return stub;
+    }
+
+    async function ensureSharedMapWithCurrentConfigLayers(mods) {
+        if (!sharedEsriMap) {
+            sharedEsriMap = new mods.EsriMap();
+        }
+        return sharedEsriMap;
+    }
+
+    function registerRealLayerInSharedMap(map, fl, layerCfg) {
+        if (!map || !fl) return;
+
+        const existingConflict = map.layers.find(
+            (l) =>
+                l !== fl &&
+                l._isAgolEmptyStub &&
+                ((fl.id && l.id === fl.id) ||
+                    (layerCfg?.mapLayerId && l.id === layerCfg.mapLayerId) ||
+                    (fl.title && l.title && l.title.toLowerCase() === fl.title.toLowerCase()))
+        );
+        if (existingConflict) {
+            map.remove(existingConflict);
+        }
+
+        if (!map.layers.includes(fl)) {
+            map.add(fl);
+        }
+    }
+
+    async function registerEmptyStubsForAbsentMapLayers(mods, map, fl) {
+        if (!map || !fl?.popupTemplate) return;
+
+        const { byId, byName } = extractMapLayerRefsFromTemplate(fl.popupTemplate);
+        const stubsToLoad = [];
+
+        byId.forEach((fieldSet, targetId) => {
+            const exists = map.allLayers.some((l) => l.id === targetId);
+            if (!exists) {
+                const stub = createEmptyStubLayer(mods, {
+                    id: targetId,
+                    title: `__stub_${targetId}`,
+                    fieldNames: fieldSet,
+                    spatialReference: fl.spatialReference
+                });
+                map.add(stub);
+                stubsToLoad.push(stub);
+            }
+        });
+
+        byName.forEach((fieldSet, targetTitle) => {
+            const low = targetTitle.trim().toLowerCase();
+            const exists = map.allLayers.some((l) => (l.title || '').trim().toLowerCase() === low);
+            if (!exists) {
+                const stub = createEmptyStubLayer(mods, {
+                    title: targetTitle,
+                    fieldNames: fieldSet,
+                    spatialReference: fl.spatialReference
+                });
+                map.add(stub);
+                stubsToLoad.push(stub);
+            }
+        });
+
+        if (stubsToLoad.length > 0) {
+            await Promise.allSettled(stubsToLoad.map((s) => s.load()));
+            debugLog(`Registered ${stubsToLoad.length} empty 0-feature stubs for absent $map layers`);
+        }
+    }
+
+    function buildFeatureLayerOptions(layerCfg) {
+        const layerIdx = Number.isInteger(layerCfg.layerId) ? layerCfg.layerId : 0;
+        const baseOpts = layerCfg.itemId
+            ? {
+                  portalItem: {
+                      id: layerCfg.itemId,
+                      ...(layerCfg.portalUrl ? { portal: { url: layerCfg.portalUrl } } : {})
+                  },
+                  layerId: layerIdx
+              }
+            : {
+                  url: `${layerCfg.url.replace(/\/+$/, '')}/${layerIdx}`
+              };
+
+        if (layerCfg.mapLayerId) {
+            baseOpts.id = layerCfg.mapLayerId;
+        }
+        if (layerCfg.name) {
+            baseOpts.title = layerCfg.name;
+        }
+        return baseOpts;
+    }
+
     function prewarmLayer(layerCfg) {
-        const key = `${layerCfg.itemId || ''}|${layerCfg.url}|${layerCfg.layerId ?? 0}`;
+        const key = `${layerCfg.itemId || ''}|${layerCfg.url || ''}|${layerCfg.layerId ?? 0}`;
         if (esriLayerCache.has(key)) return esriLayerCache.get(key);
 
         const promise = (async () => {
+            const t0 = performance.now();
             const mods = await loadEsriModules();
             if (!mods) {
                 esriLayerCache.delete(key);
                 return null;
             }
 
-            const opts = layerCfg.itemId
-                ? {
-                    portalItem: {
-                        id: layerCfg.itemId,
-                        ...(layerCfg.portalUrl ? { portal: { url: layerCfg.portalUrl } } : {})
-                    },
-                    layerId: Number.isInteger(layerCfg.layerId) ? layerCfg.layerId : 0
-                }
-                : {
-                    url: `${layerCfg.url.replace(/\/+$/, '')}/${Number.isInteger(layerCfg.layerId) ? layerCfg.layerId : 0}`
-                };
+            const map = await ensureSharedMapWithCurrentConfigLayers(mods);
+            const allCfgLayers = Array.isArray(window.AGOL_CONFIG?.layers) ? window.AGOL_CONFIG.layers : [];
 
-            const fl = new mods.FeatureLayer(opts);
+            const fl = new mods.FeatureLayer(buildFeatureLayerOptions(layerCfg));
             await fl.load();
+            registerRealLayerInSharedMap(map, fl, layerCfg);
+
+            for (const otherCfg of allCfgLayers) {
+                if (!otherCfg || otherCfg.id === layerCfg.id) continue;
+                const otherKey = `${otherCfg.itemId || ''}|${otherCfg.url || ''}|${otherCfg.layerId ?? 0}`;
+                if (!esriLayerCache.has(otherKey)) {
+                    const siblingPromise = (async () => {
+                        const sib = new mods.FeatureLayer(buildFeatureLayerOptions(otherCfg));
+                        await sib.load();
+                        registerRealLayerInSharedMap(map, sib, otherCfg);
+                        return sib;
+                    })().catch(() => null);
+                    esriLayerCache.set(otherKey, siblingPromise);
+                }
+            }
+
+            await registerEmptyStubsForAbsentMapLayers(mods, map, fl);
+            debugLog(
+                `Prewarmed layer "${layerCfg.name || layerCfg.id}" in ${(performance.now() - t0).toFixed(1)}ms`,
+                { contentElements: getPopupTemplateElements(fl.popupTemplate).length }
+            );
             return fl;
-        })().catch(err => {
+        })().catch((err) => {
             console.warn('[AGOL] Headless FeatureLayer load error:', err);
             esriLayerCache.delete(key);
             return null;
@@ -142,87 +417,50 @@
     }
 
     // ========================================================
-    // 2. SCOPED FONTS, SELECTION HALO & POPUP DOM
+    // 2. GLOBAL ESRI/CALCITE STYLES, LOADER & POPUP DOM
     // ========================================================
-    function ensureEsriAvenirFontLoaded() {
-        if (document.getElementById('agolAvenirFontFaces')) return;
-        const style = document.createElement('style');
-        style.id = 'agolAvenirFontFaces';
-        style.textContent = `
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_400.woff2") format("woff2");
-                font-weight: 400;
-                font-style: normal;
-                font-display: swap;
-            }
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_400_It.woff2") format("woff2");
-                font-weight: 400;
-                font-style: italic;
-                font-display: swap;
-            }
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_600.woff2") format("woff2");
-                font-weight: 500;
-                font-style: normal;
-                font-display: swap;
-            }
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_600.woff2") format("woff2");
-                font-weight: 600;
-                font-style: normal;
-                font-display: swap;
-            }
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_600.woff2") format("woff2");
-                font-weight: 700;
-                font-style: normal;
-                font-display: swap;
-            }
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_600_It.woff2") format("woff2");
-                font-weight: 600;
-                font-style: italic;
-                font-display: swap;
-            }
-            @font-face {
-                font-family: "Avenir Next";
-                src: url("https://js.arcgis.com/4.31/esri/themes/base/fonts/avenir-next/Avenir_Next_W00_600_It.woff2") format("woff2");
-                font-weight: 700;
-                font-style: italic;
-                font-display: swap;
-            }
+    function ensureEsriGlobalAssetsLoaded() {
+        if (!document.getElementById('agolEsriLightCss')) {
+            const link = document.createElement('link');
+            link.id = 'agolEsriLightCss';
+            link.rel = 'stylesheet';
+            link.href = `${ESRI_BASE_URL}/esri/themes/light/main.css`;
+            document.head.appendChild(link);
+        }
 
-            #agolDockedPopup,
-            .agol-light-popup,
-            .agol-light-popup .leaflet-popup-content-wrapper,
-            .agol-light-popup .leaflet-popup-content {
-                cursor: default !important;
-                user-select: text !important;
-                -webkit-user-select: text !important;
-            }
-            #agolDockedPopup button,
-            #agolDockedPopup a,
-            .agol-light-popup button,
-            .agol-light-popup a {
-                cursor: pointer !important;
-            }
-            #agolDockedPopup .content-wrapper td,
-            #agolDockedPopup .content-wrapper th,
-            #agolDockedPopup .content-wrapper p,
-            .agol-light-popup .content-wrapper td,
-            .agol-light-popup .content-wrapper th,
-            .agol-light-popup .content-wrapper p {
-                cursor: text;
-            }
-        `;
-        document.head.appendChild(style);
+        if (!document.getElementById('agolPopupCursorStyles')) {
+            const style = document.createElement('style');
+            style.id = 'agolPopupCursorStyles';
+            style.textContent = `
+                ${CALCITE_SHARED_LOADER_CSS}
+
+                #agolDockedPopup,
+                .agol-light-popup,
+                .agol-light-popup .leaflet-popup-content-wrapper,
+                .agol-light-popup .leaflet-popup-content {
+                    cursor: default !important;
+                    user-select: text !important;
+                    -webkit-user-select: text !important;
+                }
+                #agolDockedPopup button,
+                #agolDockedPopup a,
+                #agolDockedPopup summary,
+                .agol-light-popup button,
+                .agol-light-popup a,
+                .agol-light-popup summary {
+                    cursor: pointer !important;
+                }
+                #agolDockedPopup .content-wrapper td,
+                #agolDockedPopup .content-wrapper th,
+                #agolDockedPopup .content-wrapper p,
+                .agol-light-popup .content-wrapper td,
+                .agol-light-popup .content-wrapper th,
+                .agol-light-popup .content-wrapper p {
+                    cursor: text;
+                }
+            `;
+            document.head.appendChild(style);
+        }
     }
 
     function escapeHtml(val) {
@@ -239,31 +477,38 @@
         }
     }
 
-    function destroyActiveFeatureWidget() {
-        if (activeFeatureWidget) {
-            try { activeFeatureWidget.destroy(); } catch {}
-            activeFeatureWidget = null;
+    function destroyActiveFeatureWidgets() {
+        while (activeCleanupFns.length) {
+            const fn = activeCleanupFns.pop();
+            try {
+                fn();
+            } catch {}
+        }
+        while (activeFeatureWidgets.length) {
+            const w = activeFeatureWidgets.pop();
+            try {
+                w.destroy();
+            } catch {}
         }
     }
 
     function isolatePopupDomEvents(el) {
-        ['pointerdown', 'mousedown', 'click', 'dblclick', 'mousemove'].forEach(evtName => {
+        ['pointerdown', 'mousedown', 'click', 'dblclick', 'mousemove'].forEach((evtName) => {
             el.addEventListener(evtName, stopMapInteraction, { passive: false });
         });
         el.addEventListener('mouseenter', () => onClearHoverCursor?.());
-        el.addEventListener('wheel', (e) => {
-            e.stopPropagation();
-        }, { passive: true });
+        el.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
     }
 
     function ensureDockedContainer() {
-        ensureEsriAvenirFontLoaded();
+        ensureEsriGlobalAssetsLoaded();
         if (dockedPopupEl && document.body.contains(dockedPopupEl)) {
             return dockedPopupEl;
         }
         const viewport = document.getElementById('mapViewport') || document.body;
         dockedPopupEl = document.createElement('div');
         dockedPopupEl.id = 'agolDockedPopup';
+        dockedPopupEl.className = 'calcite-mode-light';
         dockedPopupEl.style.cssText = [
             'position:absolute',
             'bottom:16px',
@@ -292,7 +537,7 @@
 
     function closePopup() {
         renderSeq++;
-        destroyActiveFeatureWidget();
+        destroyActiveFeatureWidgets();
         clearSelectionHighlight();
         activePopupState = null;
         isCollapsed = false;
@@ -312,7 +557,7 @@
     }
 
     function closeIfShowingLayer(layerId) {
-        if (activePopupState?.hits?.some(h => h.layerCfg.id === layerId)) {
+        if (activePopupState?.hits?.some((h) => h.layerCfg.id === layerId)) {
             closePopup();
         }
     }
@@ -331,21 +576,23 @@
                 fillColor: '#00ffff',
                 fillOpacity: 0.16
             },
-            pointToLayer: (feat, latlng) => L.circleMarker(latlng, {
-                pane: 'agolSelectionPane',
-                radius: 8,
-                color: '#00ffff',
-                weight: 3,
-                fillColor: '#00ffff',
-                fillOpacity: 0.25,
-                interactive: false
-            })
+            pointToLayer: (feat, latlng) =>
+                L.circleMarker(latlng, {
+                    pane: 'agolSelectionPane',
+                    radius: 8,
+                    color: '#00ffff',
+                    weight: 3,
+                    fillColor: '#00ffff',
+                    fillOpacity: 0.25,
+                    interactive: false
+                })
         }).addTo(selectionLayerGroup);
     }
 
     function buildPopupShell() {
-        ensureEsriAvenirFontLoaded();
+        ensureEsriGlobalAssetsLoaded();
         const container = document.createElement('div');
+        container.className = 'calcite-mode-light';
         container.setAttribute('role', 'dialog');
         container.style.cssText = isDocked
             ? `display:flex;flex-direction:column;width:100%;overflow:hidden;background:#ffffff;color:${CALCITE_TEXT_COLOR};cursor:default;user-select:text;font-family:${CALCITE_FONT_FAMILY};-webkit-font-smoothing:antialiased;`
@@ -357,23 +604,315 @@
 
     function getFeatureListLabel(hit, idx) {
         const props = hit.feature?.properties || {};
-        const primary = props.account_id || props.map_tax || props.TLID || props.Taxlot || props.NAME || props.Name;
+        const primary =
+            props.account_id ||
+            props.map_tax ||
+            props.TLID ||
+            props.Taxlot ||
+            props.ROAD_NAME ||
+            props.NAME ||
+            props.Name;
         const layerName = hit.layerCfg?.name || hit.layerCfg?.id || 'Feature';
         return primary ? `${layerName} — ${primary}` : `${layerName} #${idx + 1}`;
     }
 
     // ========================================================
-    // 3. POPUP SHELL & ARCADE RENDERING
+    // 3. PER-ELEMENT STREAMING FEATURE RENDERER + DEBUG LOGGER
+    // ========================================================
+    /**
+     * Checks whether a single-element Esri 4.31 `Feature` widget has *truly* finished evaluating its content
+     * (and not merely stamped out an empty `.esri-feature__content-element` / `.esri-feature-expression` shell!).
+     */
+    function checkSlotTrulySettled(widget, widgetTarget, elementType) {
+        const vm = widget?.viewModel;
+
+        // 1. Check actual rendered leaf content inside DOM first
+        if (elementType === 'expression') {
+            // In 4.31, while an Arcade expression is still evaluating, `.esri-feature-expression` exists WITHOUT `.esri-feature-content`
+            // (or `.esri-feature-content` has 0 child elements, or contains a loader).
+            // Once Arcade finishes, Esri renders `<div class="esri-feature-content"><div>...</div></div>` (or fields/media/table).
+            const exprEl = widgetTarget.querySelector('.esri-feature-expression');
+            if (exprEl) {
+                const hasLoader = Boolean(
+                    exprEl.querySelector(
+                        'calcite-loader, .esri-feature-expression__loader, .esri-feature-expression__loader-container, .esri-widget__loader'
+                    )
+                );
+                if (hasLoader) return { ready: false, reason: 'expr-loader-present' };
+
+                const innerFinished = Boolean(
+                    exprEl.querySelector(
+                        '.esri-feature-content > *, .esri-feature-fields, .esri-feature-media, table'
+                    )
+                );
+                if (innerFinished) return { ready: true, reason: 'expr-dom-populated' };
+            }
+
+            // Edge case: Arcade expression returned empty `{ type: 'text', text: '' }` or `null`,
+            // in which case Esri may omit `.esri-feature-content` once VM transitions to `ready` with `waitingForContents === false`.
+            if (
+                vm &&
+                vm.state === 'ready' &&
+                vm.updating === false &&
+                vm.waitingForContents === false &&
+                Array.isArray(vm.formattedAttributes?.content)
+            ) {
+                return { ready: true, reason: 'expr-vm-empty-result' };
+            }
+
+            return { ready: false, reason: `waiting-on-arcade (vm.state=${vm?.state}, waiting=${vm?.waitingForContents})` };
+        }
+
+        // 2. Non-Arcade elements (fields, text, media/picture gallery, attachments, relationship, or default template)
+        const hasNonArcadeLeaf = Boolean(
+            widgetTarget.querySelector(
+                '.esri-feature-fields, .esri-feature__fields, .esri-feature__text, .esri-feature-media, .esri-feature__media, .esri-feature__attachments, .esri-attachments, .esri-feature-content > *'
+            )
+        );
+        if (hasNonArcadeLeaf) {
+            return { ready: true, reason: 'standard-element-dom-populated' };
+        }
+
+        if (vm && vm.state === 'ready' && vm.updating === false && vm.waitingForContents === false) {
+            return { ready: true, reason: 'standard-element-vm-ready' };
+        }
+
+        return { ready: false, reason: `waiting-on-element (type=${elementType || 'default'}, vm.state=${vm?.state})` };
+    }
+
+    function mountStreamingPopupElements({
+        mods,
+        shadow,
+        baseGraphic,
+        fl,
+        resolvedTemplate,
+        targetSr,
+        titleEl,
+        seq
+    }) {
+        const rootStack = document.createElement('div');
+        rootStack.className = 'agol-feature-elements-stack calcite-mode-light';
+        shadow.appendChild(rootStack);
+
+        const rawElements = getPopupTemplateElements(resolvedTemplate);
+
+        debugLog(`Mounting popup for OID=${baseGraphic?.attributes?.[fl.objectIdField || 'OBJECTID']}`, {
+            mode: rawElements.length > 1 ? `per-element-streaming (${rawElements.length} slots)` : 'single-slot',
+            elements: rawElements.map((el, i) => ({
+                slot: i,
+                type: el?.type || 'unknown',
+                title: el?.expressionInfo?.title || el?.title || ''
+            }))
+        });
+
+        const mountSlotWidget = (slotPopupTemplate, slotIdx, slotMeta, isTitleSource = false) => {
+            const slotStartMs = performance.now();
+            const slotLabel = `Slot #${slotIdx} [${slotMeta.type}${slotMeta.title ? `: ${slotMeta.title}` : ''}]`;
+
+            const slotEl = document.createElement('div');
+            slotEl.className = 'agol-element-slot';
+            slotEl.setAttribute('data-slot-idx', String(slotIdx));
+            slotEl.setAttribute('data-slot-type', slotMeta.type || 'default');
+            slotEl.setAttribute('data-slot-status', 'loading');
+
+            const loaderWrap = document.createElement('div');
+            loaderWrap.className = 'agol-slot-loader';
+            loaderWrap.innerHTML = CALCITE_INLINE_LOADER_HTML;
+
+            // Use offscreen visibility rather than `display: none` so Esri's Maquette VDOM & ResizeObserver always mount and evaluate!
+            const widgetTarget = document.createElement('div');
+            widgetTarget.className = 'agol-slot-widget agol-slot-widget--pending';
+
+            slotEl.appendChild(loaderWrap);
+            slotEl.appendChild(widgetTarget);
+            rootStack.appendChild(slotEl);
+
+            const slotGraphic = baseGraphic.clone
+                ? baseGraphic.clone()
+                : new mods.Graphic({
+                      geometry: baseGraphic.geometry,
+                      attributes: { ...baseGraphic.attributes }
+                  });
+            slotGraphic.sourceLayer = fl;
+            slotGraphic.layer = fl;
+            slotGraphic.popupTemplate = slotPopupTemplate;
+
+            const widget = new mods.Feature({
+                graphic: slotGraphic,
+                map: sharedEsriMap || undefined,
+                container: widgetTarget,
+                spatialReference: slotGraphic.geometry?.spatialReference || targetSr,
+                defaultPopupTemplateEnabled: !slotPopupTemplate,
+                visibleElements: {
+                    title: false
+                }
+            });
+            activeFeatureWidgets.push(widget);
+
+            debugLog(`${slotLabel} -> spinner mounted`);
+
+            let settled = false;
+            let lastLoggedReason = '';
+
+            const revealSlot = (reason) => {
+                if (settled || seq !== renderSeq) return;
+                settled = true;
+
+                const finishReveal = () => {
+                    if (seq !== renderSeq) return;
+                    loaderWrap.remove();
+                    widgetTarget.classList.remove('agol-slot-widget--pending');
+
+                    // Collapse empty slot so hidden blocks (like empty Billing Name) don't leave a blank gap in the flex stack
+                    const renderedText = widgetTarget.textContent?.trim() || '';
+                    const hasVisualNodes = Boolean(
+                        widgetTarget.querySelector('img, svg, canvas, table, details, a, input, video')
+                    );
+                    if (!renderedText && !hasVisualNodes) {
+                        slotEl.classList.add('agol-element-slot--empty');
+                        slotEl.setAttribute('data-slot-status', 'ready-empty');
+                    } else {
+                        slotEl.setAttribute('data-slot-status', 'ready');
+                    }
+
+                    const elapsed = (performance.now() - slotStartMs).toFixed(1);
+                    debugLog(`${slotLabel} -> READY (${reason}) — spinner visible for ${elapsed}ms`, {
+                        empty: !renderedText && !hasVisualNodes
+                    });
+                };
+
+                const extraDelay = Number(window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS) || 0;
+                if (extraDelay > 0) {
+                    debugLog(`${slotLabel} -> holding spinner for +${extraDelay}ms artificial debug delay`);
+                    const t = setTimeout(finishReveal, extraDelay);
+                    activeCleanupFns.push(() => clearTimeout(t));
+                } else {
+                    finishReveal();
+                }
+            };
+
+            // Give Esri at least one microtask/frame after `new Feature()` so `vm.waitingForContents` transitions to `true`
+            let armed = false;
+            requestAnimationFrame(() => {
+                armed = true;
+                evaluateCheck('initial-raf');
+            });
+
+            const evaluateCheck = (triggerSource) => {
+                if (settled || !armed || seq !== renderSeq) return;
+                const status = checkSlotTrulySettled(widget, widgetTarget, slotMeta.type);
+                if (status.ready) {
+                    revealSlot(`${status.reason} via ${triggerSource}`);
+                } else if (status.reason !== lastLoggedReason) {
+                    lastLoggedReason = status.reason;
+                    debugLog(`${slotLabel} -> still loading (${status.reason}) [trigger: ${triggerSource}]`);
+                }
+            };
+
+            const mutObs = new MutationObserver(() => evaluateCheck('dom-mutation'));
+            mutObs.observe(widgetTarget, { childList: true, subtree: true });
+            activeCleanupFns.push(() => mutObs.disconnect());
+
+            if (mods.reactiveUtils && widget.viewModel) {
+                const h = mods.reactiveUtils.watch(
+                    () => [
+                        widget.viewModel?.state,
+                        widget.viewModel?.updating,
+                        widget.viewModel?.waitingForContents,
+                        widget.viewModel?.formattedAttributes?.content?.length
+                    ].join('|'),
+                    (val) => {
+                        debugLog(`${slotLabel} -> VM state change: ${val}`);
+                        requestAnimationFrame(() => evaluateCheck('vm-watch'));
+                    },
+                    { initial: true }
+                );
+                activeCleanupFns.push(() => h.remove());
+            }
+
+            // Safety poll (every 80ms up to 15s) in case an async portal query resolves without firing top-level VM watch
+            let pollCount = 0;
+            const pollId = setInterval(() => {
+                pollCount++;
+                if (settled || seq !== renderSeq || pollCount > 190) {
+                    clearInterval(pollId);
+                    return;
+                }
+                evaluateCheck('poll');
+            }, 80);
+            activeCleanupFns.push(() => clearInterval(pollId));
+
+            if (isTitleSource && titleEl && widget.watch) {
+                const th = widget.watch('title', (resolvedTitle) => {
+                    if (seq !== renderSeq) {
+                        th.remove();
+                        return;
+                    }
+                    if (resolvedTitle && String(resolvedTitle).trim()) {
+                        titleEl.textContent = String(resolvedTitle).trim();
+                    }
+                });
+                activeCleanupFns.push(() => th.remove());
+            }
+        };
+
+        if (resolvedTemplate && rawElements.length > 1) {
+            const sharedFieldInfos = Array.isArray(resolvedTemplate.fieldInfos)
+                ? resolvedTemplate.fieldInfos.map((fi) => (typeof fi?.clone === 'function' ? fi.clone() : fi))
+                : [];
+            const sharedExpressionInfos = Array.isArray(resolvedTemplate.expressionInfos)
+                ? resolvedTemplate.expressionInfos.map((ei) => (typeof ei?.clone === 'function' ? ei.clone() : ei))
+                : [];
+
+            rawElements.forEach((contentElement, idx) => {
+                const clonedElement =
+                    typeof contentElement?.clone === 'function' ? contentElement.clone() : contentElement;
+
+                const subTemplate = new mods.PopupTemplate({
+                    title: idx === 0 ? resolvedTemplate.title : '',
+                    outFields: ['*'],
+                    fieldInfos: sharedFieldInfos,
+                    expressionInfos: sharedExpressionInfos,
+                    content: [clonedElement]
+                });
+
+                mountSlotWidget(
+                    subTemplate,
+                    idx,
+                    {
+                        type: contentElement?.type || 'unknown',
+                        title: contentElement?.expressionInfo?.title || contentElement?.title || ''
+                    },
+                    idx === 0
+                );
+            });
+        } else {
+            const singleEl = rawElements[0];
+            mountSlotWidget(
+                resolvedTemplate,
+                0,
+                {
+                    type: singleEl?.type || (resolvedTemplate ? 'template' : 'default'),
+                    title: singleEl?.expressionInfo?.title || resolvedTemplate?.title || ''
+                },
+                true
+            );
+        }
+    }
+
+    // ========================================================
+    // 4. POPUP SHELL & LIFECYCLE
     // ========================================================
     async function populatePopupShell(container) {
         if (!activePopupState || !activePopupState.hits.length) return;
 
         const seq = ++renderSeq;
+        const popupOpenStartMs = performance.now();
         const { hits, currentIdx } = activePopupState;
         const hit = hits[currentIdx];
 
         highlightFeature(hit.feature);
-        destroyActiveFeatureWidget();
+        destroyActiveFeatureWidgets();
 
         const layerTitle = escapeHtml(hit.layerCfg.name || hit.layerCfg.id);
         const dockLabel = isDocked ? 'Undock' : 'Dock';
@@ -400,11 +939,13 @@
                         <div style="padding:8px 14px;font-size:13px;font-weight:600;color:${CALCITE_HEADING_COLOR};background:#f8f9fa;border-bottom:1px solid ${CALCITE_BORDER_COLOR};">
                             ${escapeHtml(groupName)}
                         </div>
-                        ${items.map(({ hit: h, idx }, i) => {
-                            const selected = idx === currentIdx;
-                            const iconSvg = selected ? CALCITE_CIRCLE_INSET_SVG : CALCITE_CIRCLE_SVG;
-                            const borderBottom = i < items.length - 1 ? `border-bottom:1px solid #eceff3;` : '';
-                            return `
+                        ${items
+                            .map(({ hit: h, idx }, i) => {
+                                const selected = idx === currentIdx;
+                                const iconSvg = selected ? CALCITE_CIRCLE_INSET_SVG : CALCITE_CIRCLE_SVG;
+                                const borderBottom =
+                                    i < items.length - 1 ? `border-bottom:1px solid #eceff3;` : '';
+                                return `
                                 <button type="button" data-agol-pick="${idx}" aria-selected="${selected}"
                                     style="display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:11px 14px;border:none;${borderBottom}background:${selected ? '#f3f8fa' : '#ffffff'};color:${CALCITE_TEXT_COLOR};font-family:${CALCITE_FONT_FAMILY};font-size:14px;cursor:pointer;">
                                     <span style="display:inline-flex;align-items:center;justify-content:center;color:${selected ? '#007ac2' : CALCITE_ICON_COLOR};flex-shrink:0;">
@@ -413,7 +954,8 @@
                                     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(getFeatureListLabel(h, idx))}</span>
                                 </button>
                             `;
-                        }).join('')}
+                            })
+                            .join('')}
                     </div>
                 `;
             });
@@ -448,7 +990,7 @@
                 </footer>
             `;
 
-            container.querySelectorAll('[data-agol-close], [data-agol-back]').forEach(btn => {
+            container.querySelectorAll('[data-agol-close], [data-agol-back]').forEach((btn) => {
                 btn.addEventListener('mouseenter', () => { btn.style.background = '#f3f3f3'; });
                 btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
             });
@@ -464,7 +1006,7 @@
                 populatePopupShell(container);
             });
 
-            container.querySelectorAll('[data-agol-pick]').forEach(btn => {
+            container.querySelectorAll('[data-agol-pick]').forEach((btn) => {
                 const idx = Number(btn.getAttribute('data-agol-pick'));
                 btn.addEventListener('mouseenter', () => {
                     highlightFeature(hits[idx].feature);
@@ -489,7 +1031,7 @@
             <header class="header" style="flex-shrink:0;background:#ffffff;cursor:default;">
                 <div class="header-container" style="display:flex;align-items:center;justify-content:space-between;padding:9px 8px 9px 16px;border-bottom:${isCollapsed ? 'none' : `1px solid ${CALCITE_BORDER_COLOR}`};">
                     <div class="header-content" style="min-width:0;flex:1;">
-                        <h2 style="margin:0;font-size:15px;font-weight:400;color:${CALCITE_HEADING_COLOR};line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text;">${layerTitle}</h2>
+                        <h2 data-agol-header-title style="margin:0;font-size:15px;font-weight:400;color:${CALCITE_HEADING_COLOR};line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text;">${layerTitle}</h2>
                     </div>
                     <div class="header-actions" style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
                         <button type="button" data-agol-dock title="${dockLabel}" aria-label="${dockLabel}"
@@ -519,10 +1061,12 @@
 
             <div class="content-wrapper" tabindex="0" data-agol-widget-host
                 style="display:${isCollapsed ? 'none' : 'block'};max-height:${contentMaxHeight};overflow-y:auto;overscroll-behavior:contain;padding:14px 18px;background:#ffffff;font-family:${CALCITE_FONT_FAMILY};font-size:14px;color:${CALCITE_TEXT_COLOR};outline:none;cursor:default;user-select:text;">
-                <div style="padding:12px 0;font-size:12px;color:#6b7280;">Loading popup...</div>
+                ${CALCITE_INLINE_LOADER_HTML}
             </div>
 
-            ${hits.length > 1 ? `
+            ${
+                hits.length > 1
+                    ? `
                 <footer class="footer" style="display:flex;align-items:center;justify-content:space-between;border-top:${isCollapsed ? 'none' : `1px solid ${CALCITE_BORDER_COLOR}`};background:#ffffff;flex-shrink:0;height:38px;padding-bottom:${isCollapsed ? '2px' : '0'};cursor:default;">
                     <div style="display:flex;align-items:center;height:100%;">
                         <button type="button" data-agol-prev title="Show previous feature" aria-label="Show previous feature"
@@ -540,13 +1084,19 @@
                         <span>${currentIdx + 1} of ${hits.length}</span>
                     </button>
                 </footer>
-            ` : ''}
+            `
+                    : ''
+            }
         `;
 
-        container.querySelectorAll('[data-agol-dock], [data-agol-collapse], [data-agol-close], [data-agol-zoom], [data-agol-prev], [data-agol-next], [data-agol-list]').forEach(btn => {
-            btn.addEventListener('mouseenter', () => { btn.style.background = '#f3f3f3'; });
-            btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
-        });
+        container
+            .querySelectorAll(
+                '[data-agol-dock], [data-agol-collapse], [data-agol-close], [data-agol-zoom], [data-agol-prev], [data-agol-next], [data-agol-list]'
+            )
+            .forEach((btn) => {
+                btn.addEventListener('mouseenter', () => { btn.style.background = '#f3f3f3'; });
+                btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
+            });
 
         container.querySelector('[data-agol-close]')?.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -571,7 +1121,11 @@
             if (bounds && bounds.isValid()) {
                 leafletMapRef.fitBounds(bounds, { padding: [60, 60], maxZoom: 4, animate: false });
             } else if (hit.leafletLayer?.getLatLng) {
-                leafletMapRef.setView(hit.leafletLayer.getLatLng(), Math.max(leafletMapRef.getZoom(), 2), { animate: false });
+                leafletMapRef.setView(
+                    hit.leafletLayer.getLatLng(),
+                    Math.max(leafletMapRef.getZoom(), 2),
+                    { animate: false }
+                );
             }
         });
 
@@ -599,6 +1153,7 @@
         if (isCollapsed) return;
 
         const host = container.querySelector('[data-agol-widget-host]');
+        const titleEl = container.querySelector('[data-agol-header-title]');
         if (!host) return;
 
         const mods = await loadEsriModules();
@@ -609,24 +1164,45 @@
         if (mods && fl) {
             const props = hit.feature.properties || {};
             const oidField = fl.objectIdField || hit.meta?.objectIdField || 'OBJECTID';
-            const oid = props[oidField] ?? props.OBJECTID ?? props.OBJECTID_1 ?? props.FID ?? hit.feature.id;
+            const ciKey = Object.keys(props).find((k) => k.toLowerCase() === oidField.toLowerCase());
+            const oid =
+                props[oidField] ??
+                (ciKey ? props[ciKey] : undefined) ??
+                props.OBJECTID ??
+                props.OBJECTID_1 ??
+                props.FID ??
+                hit.feature.id;
+
+            const targetSr =
+                fl.spatialReference && !fl.spatialReference.isGeographic
+                    ? fl.spatialReference
+                    : { wkid: 3857 };
 
             try {
-                let qRes = await fl.queryFeatures({
-                    objectIds: [Number(oid)],
-                    outFields: ['*'],
-                    returnGeometry: true,
-                    outSpatialReference: { wkid: 3857 }
-                });
+                const qStartMs = performance.now();
+                let qRes = null;
 
-                if (!qRes?.features?.length && oid !== undefined && oid !== null) {
+                if (oid !== undefined && oid !== null && !Number.isNaN(Number(oid))) {
                     qRes = await fl.queryFeatures({
-                        where: `${oidField} = ${Number(oid)}`,
+                        objectIds: [Number(oid)],
                         outFields: ['*'],
                         returnGeometry: true,
-                        outSpatialReference: { wkid: 3857 }
+                        outSpatialReference: targetSr
                     });
+
+                    if (!qRes?.features?.length) {
+                        qRes = await fl.queryFeatures({
+                            where: `${oidField} = ${Number(oid)}`,
+                            outFields: ['*'],
+                            returnGeometry: true,
+                            outSpatialReference: targetSr
+                        });
+                    }
                 }
+
+                debugLog(
+                    `Feature queryFeatures(OID=${oid}) finished in ${(performance.now() - qStartMs).toFixed(1)}ms (total since click: ${(performance.now() - popupOpenStartMs).toFixed(1)}ms)`
+                );
 
                 if (seq !== renderSeq) return;
 
@@ -638,26 +1214,33 @@
                 if (graphic) {
                     graphic.sourceLayer = fl;
                     graphic.layer = fl;
-                    graphic.popupTemplate = fl.popupTemplate;
+                    const resolvedTemplate =
+                        fl.popupTemplate ||
+                        (typeof fl.createPopupTemplate === 'function' ? fl.createPopupTemplate() : null);
 
                     host.innerHTML = '';
                     const shadowHost = document.createElement('div');
+                    shadowHost.className = 'calcite-mode-light';
                     host.appendChild(shadowHost);
                     const shadow = shadowHost.attachShadow({ mode: 'open' });
 
                     const cssLink = document.createElement('link');
                     cssLink.rel = 'stylesheet';
-                    cssLink.href = 'https://js.arcgis.com/4.31/esri/themes/light/main.css';
+                    cssLink.href = `${ESRI_BASE_URL}/esri/themes/light/main.css`;
                     shadow.appendChild(cssLink);
 
                     const themeStyle = document.createElement('style');
                     themeStyle.textContent = `
+                        ${CALCITE_SHARED_LOADER_CSS}
+
                         :host {
+                            display: block;
                             --calcite-font-family: ${CALCITE_FONT_FAMILY};
                             --calcite-sans-family: ${CALCITE_FONT_FAMILY};
                             --calcite-color-text-1: ${CALCITE_TEXT_COLOR};
                             --calcite-color-text-2: ${CALCITE_TEXT_COLOR};
                             --calcite-color-text-3: #6a6a6a;
+                            --calcite-color-brand: #6a6a6a;
                             --calcite-font-weight-bold: 600;
                             font-family: ${CALCITE_FONT_FAMILY};
                             color: ${CALCITE_TEXT_COLOR};
@@ -666,13 +1249,63 @@
                             -webkit-user-select: text;
                             -webkit-font-smoothing: antialiased;
                         }
+
+                        /* Restore exact Experience Builder / <arcgis-feature-next> vertical spacing between content elements */
+                        .agol-feature-elements-stack {
+                            display: flex;
+                            flex-direction: column;
+                            gap: 12px;
+                            width: 100%;
+                        }
+                        .agol-element-slot {
+                            position: relative;
+                            width: 100%;
+                        }
+                        .agol-element-slot--empty {
+                            display: none !important;
+                        }
+                        /* Keep pending widget mounted so Maquette evaluates & updates DOM, without taking visual space under the spinner */
+                        .agol-slot-widget--pending {
+                            position: absolute !important;
+                            width: 1px !important;
+                            height: 1px !important;
+                            overflow: hidden !important;
+                            opacity: 0 !important;
+                            pointer-events: none !important;
+                        }
+
                         .esri-widget,
+                        .esri-feature,
                         arcgis-feature-next {
+                            width: 100%;
+                            background: transparent !important;
                             font-family: ${CALCITE_FONT_FAMILY} !important;
                             color: ${CALCITE_TEXT_COLOR} !important;
                             cursor: default;
                             user-select: text !important;
                             -webkit-user-select: text !important;
+                        }
+                        /* Reset only outer Feature widget padding so stacked widgets align flush without crushing inner element margins */
+                        .esri-feature {
+                            padding: 0 !important;
+                        }
+                        .esri-feature__content-element {
+                            margin-bottom: 0 !important;
+                        }
+
+                        details {
+                            display: block;
+                        }
+                        details > summary {
+                            display: list-item;
+                            cursor: pointer !important;
+                            user-select: none;
+                            -webkit-user-select: none;
+                        }
+                        .esri-feature-media__item img,
+                        .esri-feature-content img {
+                            max-width: 100%;
+                            height: auto;
                         }
                         p, span, strong, b, i, td, th, div {
                             user-select: text;
@@ -681,21 +1314,23 @@
                         p, td, th, strong, b, i {
                             cursor: text;
                         }
-                        a, button, summary {
+                        a, button, summary, [role="button"] {
                             cursor: pointer !important;
                         }
                     `;
                     shadow.appendChild(themeStyle);
 
-                    const widgetDiv = document.createElement('div');
-                    shadow.appendChild(widgetDiv);
-
-                    activeFeatureWidget = new mods.Feature({
-                        graphic,
-                        container: widgetDiv,
-                        spatialReference: graphic.geometry?.spatialReference || { wkid: 3857 },
-                        visibleElements: { title: false }
+                    mountStreamingPopupElements({
+                        mods,
+                        shadow,
+                        baseGraphic: graphic,
+                        fl,
+                        resolvedTemplate,
+                        targetSr,
+                        titleEl,
+                        seq
                     });
+
                     return;
                 }
             } catch (err) {
@@ -703,13 +1338,17 @@
             }
         }
 
-        const entries = Object.entries(hit.feature.properties || {}).slice(0, 15);
+        const entries = Object.entries(hit.feature.properties || {}).slice(0, 25);
         host.innerHTML = entries.length
-            ? `<table style="width:100%;border-collapse:collapse;font-size:12px;color:${CALCITE_TEXT_COLOR};">${entries.map(([k, v]) => `
+            ? `<table style="width:100%;border-collapse:collapse;font-size:12px;color:${CALCITE_TEXT_COLOR};">${entries
+                  .map(
+                      ([k, v]) => `
                 <tr style="border-bottom:1px solid #e5e7eb;">
                     <td style="padding:4px 8px 4px 0;font-weight:600;cursor:text;">${escapeHtml(k)}</td>
                     <td style="padding:4px 0;cursor:text;">${escapeHtml(v)}</td>
-                </tr>`).join('')}</table>`
+                </tr>`
+                  )
+                  .join('')}</table>`
             : '<div style="font-size:12px;color:#6b7280;">No attributes available.</div>';
     }
 
@@ -771,7 +1410,7 @@
 
             leafletMapRef.once('popupclose', (evt) => {
                 if (evt.popup === activePopup && !isTogglingDock) {
-                    destroyActiveFeatureWidget();
+                    destroyActiveFeatureWidgets();
                     clearSelectionHighlight();
                     activePopup = null;
                     activePopupState = null;
@@ -789,7 +1428,7 @@
     }
 
     // ========================================================
-    // 4. MAP ATTACHMENT LIFECYCLE
+    // 5. MAP ATTACHMENT LIFECYCLE
     // ========================================================
     function attachMap(map, { clearHoverCursor } = {}) {
         detachMap();

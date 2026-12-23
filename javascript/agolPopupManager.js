@@ -1,10 +1,10 @@
 /**
  * agolPopupManager.js
  * - Loads headless ArcGIS Maps SDK 4.31 modules (Map, FeatureLayer, Feature, PopupTemplate, Graphic, reactiveUtils)
- * - Builds $map strictly from the current app's configured layers
- * - Stubs absent FeatureSetById/FeatureSetByName layer refs as empty 0-feature sets so 4.31 matches AGOL 5.x behavior
- * - Streams each PopupTemplate content element independently with accurate completion detection, Calcite spacing,
- *   exact dual-ring <calcite-loader> SVG spinners, and timestamped [AGOL Popup Debug] console diagnostics
+ * - Keeps all Esri/Calcite CSS strictly isolated inside Shadow DOM (never injects main.css into document.head)
+ * - Registers only the isolated CalciteWebCoreIcons @font-face in document.head so Shadow DOM media galleries/charts render icons without touching page styles
+ * - Builds $map strictly from the current app's configured layers and stubs absent FeatureSetById/FeatureSetByName refs as 0-feature sets
+ * - Streams each PopupTemplate content element independently with Calcite dual-ring spinners, proper spacing, and [AGOL Popup Debug] diagnostics
  */
 (() => {
     'use strict';
@@ -51,7 +51,7 @@
         </div>
     `;
 
-    const CALCITE_SHARED_LOADER_CSS = `
+    const CALCITE_SCOPED_LOADER_CSS = `
         @keyframes agolCalciteLoaderRotate {
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
@@ -417,22 +417,71 @@
     }
 
     // ========================================================
-    // 2. GLOBAL ESRI/CALCITE STYLES, LOADER & POPUP DOM
+    // 2. STRICTLY SCOPED POPUP STYLES (NO GLOBAL ESRI/CALCITE CSS)
     // ========================================================
-    function ensureEsriGlobalAssetsLoaded() {
-        if (!document.getElementById('agolEsriLightCss')) {
-            const link = document.createElement('link');
-            link.id = 'agolEsriLightCss';
-            link.rel = 'stylesheet';
-            link.href = `${ESRI_BASE_URL}/esri/themes/light/main.css`;
-            document.head.appendChild(link);
-        }
+    function ensureScopedPopupStylesLoaded() {
+        // Defensively remove any global Esri stylesheet if an earlier script version injected one
+        document.getElementById('agolEsriLightCss')?.remove();
 
-        if (!document.getElementById('agolPopupCursorStyles')) {
+        if (!document.getElementById('agolPopupScopedStyles')) {
             const style = document.createElement('style');
-            style.id = 'agolPopupCursorStyles';
+            style.id = 'agolPopupScopedStyles';
             style.textContent = `
-                ${CALCITE_SHARED_LOADER_CSS}
+                /* Register only the icon font-face in document.head (browsers ignore @font-face inside Shadow DOM).
+                   An unused @font-face has zero effect on the rest of the website! */
+                @font-face {
+                    font-family: "CalciteWebCoreIcons";
+                    src: url("${ESRI_BASE_URL}/esri/themes/base/icons/fonts/CalciteWebCoreIcons.ttf?eb321w") format("truetype"),
+                         url("${ESRI_BASE_URL}/esri/themes/base/icons/fonts/CalciteWebCoreIcons.woff?eb321w") format("woff");
+                    font-weight: normal;
+                    font-style: normal;
+                    font-display: block;
+                }
+
+                @keyframes agolCalciteLoaderRotate {
+                    0% { transform: rotate(0deg); }
+                    100% { transform: rotate(360deg); }
+                }
+
+                /* Strictly scoped to #agolDockedPopup and .agol-light-popup only */
+                #agolDockedPopup .loading-container,
+                .agol-light-popup .loading-container {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    width: 100%;
+                    min-height: 36px;
+                    padding: 10px 0;
+                }
+                #agolDockedPopup .calcite-rings,
+                .agol-light-popup .calcite-rings {
+                    position: relative;
+                    width: 16px;
+                    height: 16px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                }
+                #agolDockedPopup .calcite-rings .ring,
+                .agol-light-popup .calcite-rings .ring {
+                    position: absolute;
+                    inset: 0;
+                    width: 16px;
+                    height: 16px;
+                    fill: none;
+                    stroke-width: 1.6;
+                }
+                #agolDockedPopup .calcite-rings .ring--track,
+                .agol-light-popup .calcite-rings .ring--track {
+                    stroke: #eaeaea;
+                }
+                #agolDockedPopup .calcite-rings .ring--progress,
+                .agol-light-popup .calcite-rings .ring--progress {
+                    stroke: #6a6a6a;
+                    stroke-linecap: round;
+                    transform-origin: 50% 50%;
+                    animation: agolCalciteLoaderRotate 0.88s linear infinite;
+                }
 
                 #agolDockedPopup,
                 .agol-light-popup,
@@ -501,14 +550,13 @@
     }
 
     function ensureDockedContainer() {
-        ensureEsriGlobalAssetsLoaded();
+        ensureScopedPopupStylesLoaded();
         if (dockedPopupEl && document.body.contains(dockedPopupEl)) {
             return dockedPopupEl;
         }
         const viewport = document.getElementById('mapViewport') || document.body;
         dockedPopupEl = document.createElement('div');
         dockedPopupEl.id = 'agolDockedPopup';
-        dockedPopupEl.className = 'calcite-mode-light';
         dockedPopupEl.style.cssText = [
             'position:absolute',
             'bottom:16px',
@@ -590,9 +638,8 @@
     }
 
     function buildPopupShell() {
-        ensureEsriGlobalAssetsLoaded();
+        ensureScopedPopupStylesLoaded();
         const container = document.createElement('div');
-        container.className = 'calcite-mode-light';
         container.setAttribute('role', 'dialog');
         container.style.cssText = isDocked
             ? `display:flex;flex-direction:column;width:100%;overflow:hidden;background:#ffffff;color:${CALCITE_TEXT_COLOR};cursor:default;user-select:text;font-family:${CALCITE_FONT_FAMILY};-webkit-font-smoothing:antialiased;`
@@ -619,18 +666,10 @@
     // ========================================================
     // 3. PER-ELEMENT STREAMING FEATURE RENDERER + DEBUG LOGGER
     // ========================================================
-    /**
-     * Checks whether a single-element Esri 4.31 `Feature` widget has *truly* finished evaluating its content
-     * (and not merely stamped out an empty `.esri-feature__content-element` / `.esri-feature-expression` shell!).
-     */
     function checkSlotTrulySettled(widget, widgetTarget, elementType) {
         const vm = widget?.viewModel;
 
-        // 1. Check actual rendered leaf content inside DOM first
         if (elementType === 'expression') {
-            // In 4.31, while an Arcade expression is still evaluating, `.esri-feature-expression` exists WITHOUT `.esri-feature-content`
-            // (or `.esri-feature-content` has 0 child elements, or contains a loader).
-            // Once Arcade finishes, Esri renders `<div class="esri-feature-content"><div>...</div></div>` (or fields/media/table).
             const exprEl = widgetTarget.querySelector('.esri-feature-expression');
             if (exprEl) {
                 const hasLoader = Boolean(
@@ -648,8 +687,6 @@
                 if (innerFinished) return { ready: true, reason: 'expr-dom-populated' };
             }
 
-            // Edge case: Arcade expression returned empty `{ type: 'text', text: '' }` or `null`,
-            // in which case Esri may omit `.esri-feature-content` once VM transitions to `ready` with `waitingForContents === false`.
             if (
                 vm &&
                 vm.state === 'ready' &&
@@ -660,10 +697,12 @@
                 return { ready: true, reason: 'expr-vm-empty-result' };
             }
 
-            return { ready: false, reason: `waiting-on-arcade (vm.state=${vm?.state}, waiting=${vm?.waitingForContents})` };
+            return {
+                ready: false,
+                reason: `waiting-on-arcade (vm.state=${vm?.state}, waiting=${vm?.waitingForContents})`
+            };
         }
 
-        // 2. Non-Arcade elements (fields, text, media/picture gallery, attachments, relationship, or default template)
         const hasNonArcadeLeaf = Boolean(
             widgetTarget.querySelector(
                 '.esri-feature-fields, .esri-feature__fields, .esri-feature__text, .esri-feature-media, .esri-feature__media, .esri-feature__attachments, .esri-attachments, .esri-feature-content > *'
@@ -677,7 +716,10 @@
             return { ready: true, reason: 'standard-element-vm-ready' };
         }
 
-        return { ready: false, reason: `waiting-on-element (type=${elementType || 'default'}, vm.state=${vm?.state})` };
+        return {
+            ready: false,
+            reason: `waiting-on-element (type=${elementType || 'default'}, vm.state=${vm?.state})`
+        };
     }
 
     function mountStreamingPopupElements({
@@ -691,7 +733,7 @@
         seq
     }) {
         const rootStack = document.createElement('div');
-        rootStack.className = 'agol-feature-elements-stack calcite-mode-light';
+        rootStack.className = 'agol-feature-elements-stack';
         shadow.appendChild(rootStack);
 
         const rawElements = getPopupTemplateElements(resolvedTemplate);
@@ -719,7 +761,6 @@
             loaderWrap.className = 'agol-slot-loader';
             loaderWrap.innerHTML = CALCITE_INLINE_LOADER_HTML;
 
-            // Use offscreen visibility rather than `display: none` so Esri's Maquette VDOM & ResizeObserver always mount and evaluate!
             const widgetTarget = document.createElement('div');
             widgetTarget.className = 'agol-slot-widget agol-slot-widget--pending';
 
@@ -763,7 +804,6 @@
                     loaderWrap.remove();
                     widgetTarget.classList.remove('agol-slot-widget--pending');
 
-                    // Collapse empty slot so hidden blocks (like empty Billing Name) don't leave a blank gap in the flex stack
                     const renderedText = widgetTarget.textContent?.trim() || '';
                     const hasVisualNodes = Boolean(
                         widgetTarget.querySelector('img, svg, canvas, table, details, a, input, video')
@@ -791,7 +831,6 @@
                 }
             };
 
-            // Give Esri at least one microtask/frame after `new Feature()` so `vm.waitingForContents` transitions to `true`
             let armed = false;
             requestAnimationFrame(() => {
                 armed = true;
@@ -815,12 +854,13 @@
 
             if (mods.reactiveUtils && widget.viewModel) {
                 const h = mods.reactiveUtils.watch(
-                    () => [
-                        widget.viewModel?.state,
-                        widget.viewModel?.updating,
-                        widget.viewModel?.waitingForContents,
-                        widget.viewModel?.formattedAttributes?.content?.length
-                    ].join('|'),
+                    () =>
+                        [
+                            widget.viewModel?.state,
+                            widget.viewModel?.updating,
+                            widget.viewModel?.waitingForContents,
+                            widget.viewModel?.formattedAttributes?.content?.length
+                        ].join('|'),
                     (val) => {
                         debugLog(`${slotLabel} -> VM state change: ${val}`);
                         requestAnimationFrame(() => evaluateCheck('vm-watch'));
@@ -830,7 +870,6 @@
                 activeCleanupFns.push(() => h.remove());
             }
 
-            // Safety poll (every 80ms up to 15s) in case an async portal query resolves without firing top-level VM watch
             let pollCount = 0;
             const pollId = setInterval(() => {
                 pollCount++;
@@ -1220,10 +1259,10 @@
 
                     host.innerHTML = '';
                     const shadowHost = document.createElement('div');
-                    shadowHost.className = 'calcite-mode-light';
                     host.appendChild(shadowHost);
                     const shadow = shadowHost.attachShadow({ mode: 'open' });
 
+                    // Esri's main.css is loaded ONLY inside this closed-off ShadowRoot so zero styles affect your website!
                     const cssLink = document.createElement('link');
                     cssLink.rel = 'stylesheet';
                     cssLink.href = `${ESRI_BASE_URL}/esri/themes/light/main.css`;
@@ -1231,7 +1270,7 @@
 
                     const themeStyle = document.createElement('style');
                     themeStyle.textContent = `
-                        ${CALCITE_SHARED_LOADER_CSS}
+                        ${CALCITE_SCOPED_LOADER_CSS}
 
                         :host {
                             display: block;
@@ -1264,7 +1303,6 @@
                         .agol-element-slot--empty {
                             display: none !important;
                         }
-                        /* Keep pending widget mounted so Maquette evaluates & updates DOM, without taking visual space under the spinner */
                         .agol-slot-widget--pending {
                             position: absolute !important;
                             width: 1px !important;
@@ -1285,7 +1323,6 @@
                             user-select: text !important;
                             -webkit-user-select: text !important;
                         }
-                        /* Reset only outer Feature widget padding so stacked widgets align flush without crushing inner element margins */
                         .esri-feature {
                             padding: 0 !important;
                         }

@@ -1,8 +1,8 @@
 /**
  * agolPopupManager.js
  * - Loads headless ArcGIS Maps SDK 4.31 modules (Map, FeatureLayer, Feature, PopupTemplate, Graphic, reactiveUtils)
- * - Keeps all Esri/Calcite CSS strictly isolated inside Shadow DOM (never injects main.css into document.head)
- * - Registers only the isolated CalciteWebCoreIcons @font-face in document.head so Shadow DOM media galleries/charts render icons without touching page styles
+ * - Quarantines Esri/Calcite's auto-injected global <head> styles & document.adoptedStyleSheets so clicking a popup
+ *   never alters Tailwind or global website styles; forwards captured Calcite sheets strictly into the popup ShadowRoot
  * - Builds $map strictly from the current app's configured layers and stubs absent FeatureSetById/FeatureSetByName refs as 0-feature sets
  * - Streams each PopupTemplate content element independently with Calcite dual-ring spinners, proper spacing, and [AGOL Popup Debug] diagnostics
  */
@@ -16,7 +16,6 @@
     if (typeof window.AGOL_POPUP_DEBUG === 'undefined') {
         window.AGOL_POPUP_DEBUG = true;
     }
-    // Optional console test helper: set `window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS = 1500` in DevTools to hold spinners open
     if (typeof window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS === 'undefined') {
         window.AGOL_DEBUG_ARTIFICIAL_DELAY_MS = 0;
     }
@@ -37,7 +36,6 @@
     const CALCITE_ICON_COLOR = '#6a6a6a';
     const CALCITE_BORDER_COLOR = '#e2e5ea';
 
-    // Exact <calcite-loader inline scale="m" type="indeterminate"> dual-ring SVG captured from Experience Builder
     const CALCITE_INLINE_LOADER_HTML = `
         <div class="loading-container" role="progressbar" aria-label="Loading">
             <div class="calcite-rings">
@@ -114,12 +112,229 @@
     let dockedPopupEl = null;
     let activeFeatureWidgets = [];
     let activeCleanupFns = [];
+    let activeShadowRoots = new Set();
     let activePopupState = null;
     let isDocked = true;
     let isCollapsed = false;
     let showFeatureList = false;
     let isTogglingDock = false;
     let renderSeq = 0;
+
+    // ========================================================
+    // 0. QUARANTINE ESRI / CALCITE AUTO-INJECTED GLOBAL STYLES
+    // ========================================================
+    const quarantinedCssTexts = [];
+    const quarantinedLinkHrefs = new Set();
+    const quarantinedAdoptedSheets = [];
+    let styleQuarantineInstalled = false;
+
+    function isEsriOrCalciteStyleNode(node) {
+        if (!(node instanceof Element)) return false;
+        if (node.id === 'agolPopupScopedStyles') return false;
+
+        if (node.tagName === 'LINK') {
+            const href = (node.getAttribute('href') || '').toLowerCase();
+            if (href.includes('arcgis.com') || href.includes('calcite') || href.includes('/esri/')) {
+                return true;
+            }
+            return false;
+        }
+
+        if (node.tagName === 'STYLE') {
+            // Never touch Tailwind browser style tags or app styles
+            if (node.hasAttribute('data-tailwind') || (node.id && !node.id.toLowerCase().includes('calcite'))) {
+                const txtCheck = node.textContent || '';
+                if (txtCheck.includes('@layer properties') || txtCheck.includes('--tw-') || txtCheck.includes('#authGate')) {
+                    return false;
+                }
+            }
+
+            if (
+                node.hasAttribute('data-calcite') ||
+                node.hasAttribute('data-esri') ||
+                node.hasAttribute('data-stencil')
+            ) {
+                return true;
+            }
+
+            const cssText = node.textContent || '';
+            if (
+                cssText.includes('--calcite-') ||
+                cssText.includes('calcite-mode-') ||
+                cssText.includes('.calcite-') ||
+                cssText.includes('.esri-widget') ||
+                cssText.includes('--esri-') ||
+                cssText.includes('Avenir Next')
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function isEsriOrCalciteConstructedSheet(sheet) {
+        try {
+            const rules = sheet?.cssRules;
+            if (!rules || !rules.length) return false;
+            const sampleLimit = Math.min(rules.length, 25);
+            for (let i = 0; i < sampleLimit; i++) {
+                const txt = rules[i]?.cssText || '';
+                if (
+                    txt.includes('--calcite-') ||
+                    txt.includes('calcite-mode-') ||
+                    txt.includes('.esri-') ||
+                    txt.includes('calcite-')
+                ) {
+                    return true;
+                }
+            }
+        } catch {}
+        return false;
+    }
+
+    function extractFontFacesOnly(cssText) {
+        if (!cssText || !cssText.includes('@font-face')) return '';
+        const matches = cssText.match(/@font-face\s*\{[^}]*\}/g);
+        return matches ? matches.join('\n') : '';
+    }
+
+    function forwardQuarantinedStylesToShadow(shadow) {
+        if (!shadow) return;
+
+        quarantinedLinkHrefs.forEach((href) => {
+            if (!shadow.querySelector(`link[href="${CSS.escape(href)}"]`)) {
+                const l = document.createElement('link');
+                l.rel = 'stylesheet';
+                l.href = href;
+                shadow.insertBefore(l, shadow.firstChild);
+            }
+        });
+
+        if (quarantinedCssTexts.length > 0) {
+            let holder = shadow.querySelector('style[data-agol-quarantined-calcite]');
+            if (!holder) {
+                holder = document.createElement('style');
+                holder.setAttribute('data-agol-quarantined-calcite', 'true');
+                shadow.insertBefore(holder, shadow.firstChild);
+            }
+            const combined = quarantinedCssTexts.join('\n');
+            if (holder.textContent !== combined) {
+                holder.textContent = combined;
+            }
+        }
+
+        if (quarantinedAdoptedSheets.length > 0 && Array.isArray(shadow.adoptedStyleSheets)) {
+            const current = shadow.adoptedStyleSheets;
+            const toAdd = quarantinedAdoptedSheets.filter((s) => !current.includes(s));
+            if (toAdd.length > 0) {
+                shadow.adoptedStyleSheets = [...toAdd, ...current];
+            }
+        }
+    }
+
+    function sweepDocumentStylesForEsriLeak() {
+        // 1. Sweep <head> for auto-injected Esri / Calcite <style> or <link> nodes
+        const headNodes = Array.from(document.head.querySelectorAll('style, link[rel="stylesheet"]'));
+        for (const node of headNodes) {
+            if (!isEsriOrCalciteStyleNode(node)) continue;
+
+            if (node.tagName === 'LINK') {
+                const href = node.getAttribute('href');
+                if (href) quarantinedLinkHrefs.add(href);
+                debugLog('Quarantined global Esri/Calcite <link> from document.head:', href);
+                node.remove();
+            } else if (node.tagName === 'STYLE') {
+                const rawCss = node.textContent || '';
+                if (rawCss.trim() && !quarantinedCssTexts.includes(rawCss)) {
+                    quarantinedCssTexts.push(rawCss);
+                }
+                // Preserve ONLY @font-face rules in our safe scoped tag if any were present (zero page styling impact)
+                const fontFaces = extractFontFacesOnly(rawCss);
+                node.remove();
+                if (fontFaces) {
+                    const scopedEl = document.getElementById('agolPopupScopedStyles');
+                    if (scopedEl && !scopedEl.textContent.includes(fontFaces)) {
+                        scopedEl.textContent = fontFaces + '\n' + scopedEl.textContent;
+                    }
+                }
+                debugLog(`Quarantined global Esri/Calcite <style> (${rawCss.length} chars) from document.head`);
+            }
+        }
+
+        // 2. Sweep document.adoptedStyleSheets (Calcite 2.13+ injects global :root / body resets here!)
+        if (Array.isArray(document.adoptedStyleSheets) && document.adoptedStyleSheets.length > 0) {
+            const kept = [];
+            let removedCount = 0;
+            for (const sheet of document.adoptedStyleSheets) {
+                if (isEsriOrCalciteConstructedSheet(sheet)) {
+                    if (!quarantinedAdoptedSheets.includes(sheet)) {
+                        quarantinedAdoptedSheets.push(sheet);
+                    }
+                    removedCount++;
+                } else {
+                    kept.push(sheet);
+                }
+            }
+            if (removedCount > 0) {
+                document.adoptedStyleSheets = kept;
+                debugLog(`Quarantined ${removedCount} global Calcite sheet(s) from document.adoptedStyleSheets`);
+            }
+        }
+
+        // 3. Also strip `calcite-mode-light` / `calcite-mode-dark` if Calcite added them to <html> or <body>
+        document.documentElement.classList.remove('calcite-mode-light', 'calcite-mode-dark');
+        document.body?.classList.remove('calcite-mode-light', 'calcite-mode-dark');
+
+        // Forward any newly captured Calcite sheets into active popup ShadowRoots
+        activeShadowRoots.forEach((sr) => forwardQuarantinedStylesToShadow(sr));
+    }
+
+    function installEsriStyleQuarantine() {
+        if (styleQuarantineInstalled) return;
+        styleQuarantineInstalled = true;
+
+        sweepDocumentStylesForEsriLeak();
+
+        // Intercept <style>/<link> insertions into document.head synchronously as mutations fire
+        const headObserver = new MutationObserver(() => {
+            sweepDocumentStylesForEsriLeak();
+        });
+        headObserver.observe(document.head, { childList: true });
+
+        // Intercept direct `document.adoptedStyleSheets = ...` assignments by Calcite Stencil/Lit runtime
+        try {
+            const proto = Document.prototype;
+            const desc =
+                Object.getOwnPropertyDescriptor(document, 'adoptedStyleSheets') ||
+                Object.getOwnPropertyDescriptor(proto, 'adoptedStyleSheets') ||
+                Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets');
+
+            if (desc && desc.get && desc.set && desc.configurable) {
+                Object.defineProperty(document, 'adoptedStyleSheets', {
+                    configurable: true,
+                    enumerable: desc.enumerable,
+                    get() {
+                        return desc.get.call(document);
+                    },
+                    set(newSheets) {
+                        const safeSheets = [];
+                        for (const s of newSheets || []) {
+                            if (isEsriOrCalciteConstructedSheet(s)) {
+                                if (!quarantinedAdoptedSheets.includes(s)) {
+                                    quarantinedAdoptedSheets.push(s);
+                                }
+                                debugLog('Blocked Calcite sheet assignment to document.adoptedStyleSheets');
+                            } else {
+                                safeSheets.push(s);
+                            }
+                        }
+                        desc.set.call(document, safeSheets);
+                        activeShadowRoots.forEach((sr) => forwardQuarantinedStylesToShadow(sr));
+                    }
+                });
+            }
+        } catch {}
+    }
 
     function stopMapInteraction(e) {
         e.stopPropagation();
@@ -148,6 +363,7 @@
     }
 
     function loadEsriModules() {
+        installEsriStyleQuarantine();
         if (esriModulesPromise) return esriModulesPromise;
 
         esriModulesPromise = (async () => {
@@ -168,6 +384,11 @@
                             'esri/core/reactiveUtils'
                         ],
                         (EsriMap, FeatureLayer, Feature, PopupTemplate, Graphic, reactiveUtils) => {
+                            // Sweep immediately after Esri + Calcite modules finish executing
+                            sweepDocumentStylesForEsriLeak();
+                            setTimeout(sweepDocumentStylesForEsriLeak, 0);
+                            setTimeout(sweepDocumentStylesForEsriLeak, 150);
+
                             resolve({
                                 EsriMap,
                                 FeatureLayer,
@@ -368,6 +589,7 @@
     }
 
     function prewarmLayer(layerCfg) {
+        installEsriStyleQuarantine();
         const key = `${layerCfg.itemId || ''}|${layerCfg.url || ''}|${layerCfg.layerId ?? 0}`;
         if (esriLayerCache.has(key)) return esriLayerCache.get(key);
 
@@ -420,15 +642,12 @@
     // 2. STRICTLY SCOPED POPUP STYLES (NO GLOBAL ESRI/CALCITE CSS)
     // ========================================================
     function ensureScopedPopupStylesLoaded() {
-        // Defensively remove any global Esri stylesheet if an earlier script version injected one
-        document.getElementById('agolEsriLightCss')?.remove();
+        installEsriStyleQuarantine();
 
         if (!document.getElementById('agolPopupScopedStyles')) {
             const style = document.createElement('style');
             style.id = 'agolPopupScopedStyles';
             style.textContent = `
-                /* Register only the icon font-face in document.head (browsers ignore @font-face inside Shadow DOM).
-                   An unused @font-face has zero effect on the rest of the website! */
                 @font-face {
                     font-family: "CalciteWebCoreIcons";
                     src: url("${ESRI_BASE_URL}/esri/themes/base/icons/fonts/CalciteWebCoreIcons.ttf?eb321w") format("truetype"),
@@ -443,7 +662,6 @@
                     100% { transform: rotate(360deg); }
                 }
 
-                /* Strictly scoped to #agolDockedPopup and .agol-light-popup only */
                 #agolDockedPopup .loading-container,
                 .agol-light-popup .loading-container {
                     display: flex;
@@ -527,6 +745,7 @@
     }
 
     function destroyActiveFeatureWidgets() {
+        activeShadowRoots.clear();
         while (activeCleanupFns.length) {
             const fn = activeCleanupFns.pop();
             try {
@@ -733,7 +952,7 @@
         seq
     }) {
         const rootStack = document.createElement('div');
-        rootStack.className = 'agol-feature-elements-stack';
+        rootStack.className = 'agol-feature-elements-stack calcite-mode-light';
         shadow.appendChild(rootStack);
 
         const rawElements = getPopupTemplateElements(resolvedTemplate);
@@ -790,6 +1009,9 @@
             });
             activeFeatureWidgets.push(widget);
 
+            // Catch any lazy Calcite styles injected when Feature instantiates sub-components (like media/attachments)
+            sweepDocumentStylesForEsriLeak();
+
             debugLog(`${slotLabel} -> spinner mounted`);
 
             let settled = false;
@@ -801,6 +1023,7 @@
 
                 const finishReveal = () => {
                     if (seq !== renderSeq) return;
+                    sweepDocumentStylesForEsriLeak();
                     loaderWrap.remove();
                     widgetTarget.classList.remove('agol-slot-widget--pending');
 
@@ -1261,8 +1484,11 @@
                     const shadowHost = document.createElement('div');
                     host.appendChild(shadowHost);
                     const shadow = shadowHost.attachShadow({ mode: 'open' });
+                    activeShadowRoots.add(shadow);
 
-                    // Esri's main.css is loaded ONLY inside this closed-off ShadowRoot so zero styles affect your website!
+                    // Forward any quarantined Calcite sheets + load Esri light theme ONLY inside ShadowRoot
+                    forwardQuarantinedStylesToShadow(shadow);
+
                     const cssLink = document.createElement('link');
                     cssLink.rel = 'stylesheet';
                     cssLink.href = `${ESRI_BASE_URL}/esri/themes/light/main.css`;
@@ -1289,7 +1515,6 @@
                             -webkit-font-smoothing: antialiased;
                         }
 
-                        /* Restore exact Experience Builder / <arcgis-feature-next> vertical spacing between content elements */
                         .agol-feature-elements-stack {
                             display: flex;
                             flex-direction: column;
@@ -1468,6 +1693,7 @@
     // 5. MAP ATTACHMENT LIFECYCLE
     // ========================================================
     function attachMap(map, { clearHoverCursor } = {}) {
+        installEsriStyleQuarantine();
         detachMap();
         leafletMapRef = map;
         onClearHoverCursor = clearHoverCursor || null;
@@ -1490,6 +1716,9 @@
         leafletMapRef = null;
         onClearHoverCursor = null;
     }
+
+    // Install quarantine immediately on script parse so even early Esri/Calcite global injections are caught
+    installEsriStyleQuarantine();
 
     window.AgolPopupManager = {
         attachMap,
